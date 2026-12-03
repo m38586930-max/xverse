@@ -1,0 +1,486 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>XVerse</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+
+<style>
+* { box-sizing:border-box; }
+
+body {
+  margin:0;
+  padding:16px 14px 90px;
+  background:#080B18;
+  color:white;
+  font-family:Arial,sans-serif;
+}
+
+header {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  margin-bottom:22px;
+}
+
+.logo {
+  color:#48A8FF;
+  font-size:27px;
+  font-weight:900;
+  letter-spacing:3px;
+}
+
+.balance {
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:10px;
+  margin-bottom:15px;
+}
+
+.balance div {
+  background:#151E35;
+  border-radius:13px;
+  padding:14px;
+}
+
+.balance small { color:#9AB0D8; }
+.balance h2 { margin:8px 0 0; }
+
+.character {
+  text-align:center;
+  padding:15px;
+  border:1px solid #315DA0;
+  border-radius:20px;
+  background:radial-gradient(circle,#233A72,#111329 75%);
+}
+
+.character img {
+  width:100%;
+  height:390px;
+  object-fit:contain;
+  filter:drop-shadow(0 0 14px #238BFF);
+}
+
+.character p { color:#A7B9DD; }
+
+button {
+  cursor:pointer;
+  border:0;
+  border-radius:11px;
+  padding:13px;
+  font-weight:bold;
+}
+
+.primary {
+  background:#1679D5;
+  color:white;
+  width:100%;
+}
+
+.secondary {
+  background:#253451;
+  color:white;
+  width:100%;
+}
+
+.section-title {
+  margin:22px 0 14px;
+  font-size:21px;
+}
+
+.shop-card {
+  background:#151E35;
+  border:1px solid #294B83;
+  border-radius:16px;
+  padding:15px;
+  margin-bottom:13px;
+}
+
+.shop-top {
+  display:flex;
+  align-items:center;
+  gap:13px;
+}
+
+.shop-icon {
+  width:65px;
+  height:65px;
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  background:#24375C;
+  border-radius:13px;
+  font-size:34px;
+}
+
+.shop-info { flex:1; }
+.shop-info h3 { margin:0 0 7px; }
+.shop-info p {
+  margin:0;
+  color:#9AB0D8;
+  font-size:12px;
+}
+
+.price {
+  color:#FFC44D;
+  font-weight:bold;
+  margin:13px 0;
+}
+
+.shop-card button:disabled {
+  background:#414A5D;
+  color:#9AA2B0;
+  cursor:not-allowed;
+}
+
+.level-bar {
+  height:7px;
+  background:#303D59;
+  border-radius:10px;
+  margin:12px 0;
+  overflow:hidden;
+}
+
+.level-fill {
+  height:100%;
+  background:#36B5FF;
+}
+
+.note {
+  color:#94A8CF;
+  font-size:12px;
+  text-align:center;
+  margin:15px 0;
+}
+
+.notice {
+  position:fixed;
+  top:15px;
+  left:15px;
+  right:15px;
+  padding:14px;
+  background:#172C4D;
+  border:1px solid #398DE0;
+  border-radius:12px;
+  text-align:center;
+  z-index:10;
+  display:none;
+}
+
+.menu {
+  position:fixed;
+  bottom:0;
+  left:0;
+  right:0;
+  display:flex;
+  justify-content:space-around;
+  background:#11182D;
+  border-top:1px solid #294B83;
+  padding:12px 2px;
+  z-index:5;
+}
+
+.menu button {
+  background:none;
+  color:#A9B7D3;
+  font-size:11px;
+  padding:5px;
+}
+
+.menu button.active { color:#48A8FF; }
+.menu span {
+  display:block;
+  font-size:21px;
+  margin-bottom:5px;
+}
+
+.hidden { display:none !important; }
+</style>
+</head>
+
+<body>
+
+<header>
+  <div class="logo">XVERSE</div>
+  <div>⭐ LEVEL 1</div>
+</header>
+
+<div id="selection">
+  <h2 style="text-align:center">ВЫБЕРИ СВОЕГО ГЕРОЯ</h2>
+  <p class="note">С кем ты начнёшь свой путь к богатству?</p>
+
+  <div class="shop-card" style="text-align:center">
+    <img src="poor_male.png" style="height:220px;max-width:100%;object-fit:contain">
+    <h3>НИЩИЙ 👨</h3>
+    <button class="primary" onclick="choose('male')">ВЫБРАТЬ</button>
+  </div>
+
+  <div class="shop-card" style="text-align:center">
+    <img src="poor_female.png" style="height:220px;max-width:100%;object-fit:contain">
+    <h3>НИЩАЯ 👩</h3>
+    <button class="primary" onclick="choose('female')">ВЫБРАТЬ</button>
+  </div>
+</div>
+
+<div id="home" class="hidden">
+
+  <div class="balance">
+    <div>
+      <small>⭐ STARS</small>
+      <h2>0</h2>
+    </div>
+    <div>
+      <small>🪙 XCOINS</small>
+      <h2 id="coinBalance">0</h2>
+    </div>
+  </div>
+
+  <div class="character">
+    <img id="hero" src="" alt="Персонаж">
+    <h2 id="heroName">НИЩИЙ</h2>
+    <p>ТВОЯ ИСТОРИЯ НАЧИНАЕТСЯ!</p>
+    <p>⭐ Начни зарабатывать XCoins</p>
+  </div>
+
+  <h3 class="section-title">💰 Заработок</h3>
+  <div class="shop-card">
+    <p>Выполни тренировочное действие и получи монеты.</p>
+    <button class="primary" onclick="earnCoins()">
+      ЗАРАБОТАТЬ XCOINS
+    </button>
+    <p class="note">Награда увеличивается с улучшениями</p>
+  </div>
+</div>
+
+<div id="shop" class="hidden">
+  <h2 class="section-title">🛍️ МАГАЗИН XVERSE</h2>
+  <p class="note">Прокачивай вещи и становись сильнее!</p>
+
+  <div class="balance">
+    <div>
+      <small>🪙 ТВОЙ БАЛАНС</small>
+      <h2 id="shopBalance">0</h2>
+    </div>
+    <div>
+      <small>⭐ ТВОЙ УРОВЕНЬ</small>
+      <h2>1</h2>
+    </div>
+  </div>
+
+  <div id="shopItems"></div>
+  <p class="note">Каждое следующее улучшение стоит дороже.</p>
+</div>
+
+<div id="notice" class="notice"></div>
+
+<nav class="menu hidden" id="menu">
+  <button id="homeTab" class="active" onclick="showPage('home')">
+    <span>🏠</span>Домой
+  </button>
+  <button id="shopTab" onclick="showPage('shop')">
+    <span>🛍️</span>Магазин
+  </button>
+  <button onclick="showMessage('Задания скоро появятся!')">
+    <span>📋</span>Задания
+  </button>
+  <button onclick="showMessage('Рейтинг скоро появится!')">
+    <span>🏆</span>Рейтинг
+  </button>
+</nav>
+
+<script>
+const tg = window.Telegram?.WebApp;
+if (tg) {
+  tg.ready();
+  tg.expand();
+}
+
+// Сохранение игры
+let coins = Number(localStorage.getItem('xverse_coins'));
+if (localStorage.getItem('xverse_coins') === null) {
+  coins = 1000;
+}
+
+let gender = localStorage.getItem('xverse_gender');
+
+let levels = JSON.parse(
+  localStorage.getItem('xverse_shop_levels') || '{"clothes":0,"shoes":0,"power":0}'
+);
+
+const items = [
+  {
+    id:'clothes',
+    name:'Новая одежда',
+    icon:'👕',
+    description:'Улучшай стиль своего персонажа.',
+    base:100,
+    bonus:5
+  },
+  {
+    id:'shoes',
+    name:'Кроссовки',
+    icon:'👟',
+    description:'Прокачивай обувь и скорость.',
+    base:250,
+    bonus:10
+  },
+  {
+    id:'power',
+    name:'Улучшение персонажа',
+    icon:'⚡',
+    description:'Увеличивай силу и возможности героя.',
+    base:500,
+    bonus:15
+  }
+];
+
+function saveGame() {
+  localStorage.setItem('xverse_coins', coins);
+  localStorage.setItem('xverse_shop_levels', JSON.stringify(levels));
+  localStorage.setItem('xverse_gender', gender);
+}
+
+function updateBalance() {
+  document.getElementById('coinBalance').textContent =
+    coins.toLocaleString('ru-RU');
+
+  document.getElementById('shopBalance').textContent =
+    coins.toLocaleString('ru-RU');
+}
+
+function showMessage(message) {
+  const box = document.getElementById('notice');
+  box.textContent = message;
+  box.style.display = 'block';
+  setTimeout(() => box.style.display = 'none', 2200);
+}
+
+function choose(value) {
+  gender = value;
+  saveGame();
+
+  document.getElementById('hero').src =
+    gender === 'male' ? 'poor_male.png' : 'poor_female.png';
+
+  document.getElementById('heroName').textContent =
+    gender === 'male' ? 'НИЩИЙ' : 'НИЩАЯ';
+
+  document.getElementById('selection').classList.add('hidden');
+  document.getElementById('home').classList.remove('hidden');
+  document.getElementById('menu').classList.remove('hidden');
+
+  updateBalance();
+}
+
+function showPage(page) {
+  ['home','shop'].forEach(id => {
+    document.getElementById(id).classList.toggle('hidden', id !== page);
+  });
+
+  document.getElementById('homeTab').classList.toggle('active', page === 'home');
+  document.getElementById('shopTab').classList.toggle('active', page === 'shop');
+
+  if (page === 'shop') renderShop();
+  updateBalance();
+}
+
+// Цена следующего улучшения
+function getPrice(item) {
+  return Math.round(item.base * Math.pow(1.7, levels[item.id]));
+}
+
+function renderShop() {
+  const container = document.getElementById('shopItems');
+  container.innerHTML = '';
+
+  items.forEach(item => {
+    const level = levels[item.id];
+    const price = getPrice(item);
+    const canBuy = coins >= price;
+
+    const card = document.createElement('div');
+    card.className = 'shop-card';
+
+    card.innerHTML = `
+      <div class="shop-top">
+        <div class="shop-icon">${item.icon}</div>
+        <div class="shop-info">
+          <h3>${item.name}</h3>
+          <p>Текущий уровень: ${level + 1}</p>
+          <p>Следующее улучшение: уровень ${level + 2}</p>
+        </div>
+      </div>
+
+      <div class="level-bar">
+        <div class="level-fill" style="width:${Math.min(100,(level+1)*10)}%"></div>
+      </div>
+
+      <p class="price">🪙 ${price.toLocaleString('ru-RU')} XCoins</p>
+      <p class="note">Бонус к заработку: +${level * item.bonus}%</p>
+      <button class="primary" ${canBuy ? '' : 'disabled'}>
+        ${canBuy ? 'УЛУЧШИТЬ' : 'НЕДОСТАТОЧНО МОНЕТ'}
+      </button>
+    `;
+
+    card.querySelector('button').addEventListener('click', () => {
+      upgrade(item.id);
+    });
+
+    container.appendChild(card);
+  });
+}
+
+function upgrade(id) {
+  const item = items.find(x => x.id === id);
+  const price = getPrice(item);
+
+  if (coins < price) {
+    showMessage('❌ Недостаточно XCoins!');
+    return;
+  }
+
+  // Списание и улучшение выполняются вместе
+  coins -= price;
+  levels[id]++;
+
+  saveGame();
+  updateBalance();
+  renderShop();
+
+  showMessage('✅ Улучшение куплено! Уровень повышен.');
+}
+
+function earnCoins() {
+  const bonus = items.reduce((sum,item) => {
+    return sum + levels[item.id] * item.bonus;
+  }, 0);
+
+  const reward = Math.round(50 * (1 + bonus / 100));
+  coins += reward;
+
+  saveGame();
+  updateBalance();
+
+  showMessage('💰 Ты заработал ' + reward + ' XCoins!');
+}
+
+// Восстановление игры
+if (gender === 'male' || gender === 'female') {
+  document.getElementById('selection').classList.add('hidden');
+  document.getElementById('home').classList.remove('hidden');
+  document.getElementById('menu').classList.remove('hidden');
+
+  document.getElementById('hero').src =
+    gender === 'male' ? 'poor_male.png' : 'poor_female.png';
+
+  document.getElementById('heroName').textContent =
+    gender === 'male' ? 'НИЩИЙ' : 'НИЩАЯ';
+
+  updateBalance();
+}
+</script>
+
+</body>
+</html>
