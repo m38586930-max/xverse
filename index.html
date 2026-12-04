@@ -196,7 +196,63 @@ button {
   margin-bottom:5px;
 }
 
-.hidden { display:none !important; }
+/* XVerse: выбор персонажа на одном экране */
+#selection {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 8px;
+  height: calc(100dvh - 120px);
+  overflow: hidden;
+  padding: 4px;
+}
+
+#selection h2,
+#selection .note {
+  grid-column: 1 / -1;
+  margin: 2px 0;
+  text-align: center;
+}
+
+#selection .shop-card {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 4px;
+}
+
+#selection .shop-card img {
+  width: 100%;
+  height: min(34dvh, 220px) !important;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+#selection .shop-card h3 {
+  font-size: clamp(12px, 3.5vw, 18px);
+  margin: 4px 0;
+}
+
+#selection .shop-card button {
+  width: 100%;
+  margin-top: 4px;
+  padding: 10px 2px;
+  font-size: clamp(11px, 3vw, 15px);
+}
+
+@media (max-height: 650px) {
+  #selection {
+    height: calc(100dvh - 100px);
+  }
+
+  #selection .shop-card img {
+    height: 27dvh !important;
+  }
+}.hidden { display:none !important; }
 </style>
 </head>
 
@@ -247,10 +303,11 @@ button {
   <h3 class="section-title">💰 Заработок</h3>
   <div class="shop-card">
     <p>Выполни тренировочное действие и получи монеты.</p>
-    <button class="primary" onclick="earnCoins()">
+    <button id="earnButton" class="primary" onclick="earnCoins()">
       ЗАРАБОТАТЬ XCOINS
     </button>
-    <p class="note">Награда увеличивается с улучшениями</p>
+    <p id="energyStatus" class="note">Загрузка энергии...</p>
+    <p class="note">Награда за засчитанный тап: 25 XCoins</p>
   </div>
 </div>
 
@@ -297,13 +354,17 @@ if (tg) {
   tg.expand();
 }
 
-// Сохранение игры
-let coins = Number(localStorage.getItem('xverse_coins'));
-if (localStorage.getItem('xverse_coins') === null) {
-  coins = 1000;
-}
+// Вставим сюда публичный HTTPS-адрес сервера после его размещения.
+// Пример: https://xverse-api.example.com
+const API_URL = "https://xverse-7jrr.onrender.com";
 
+const REWARD = 25;
+let coins = 0;
 let gender = localStorage.getItem('xverse_gender');
+let tapsLeft = 20;
+let cooldownSeconds = 0;
+let blockedSeconds = 0;
+let requestInProgress = false;
 
 let levels = JSON.parse(
   localStorage.getItem('xverse_shop_levels') || '{"clothes":0,"shoes":0,"power":0}'
@@ -337,7 +398,6 @@ const items = [
 ];
 
 function saveGame() {
-  localStorage.setItem('xverse_coins', coins);
   localStorage.setItem('xverse_shop_levels', JSON.stringify(levels));
   localStorage.setItem('xverse_gender', gender);
 }
@@ -345,7 +405,6 @@ function saveGame() {
 function updateBalance() {
   document.getElementById('coinBalance').textContent =
     coins.toLocaleString('ru-RU');
-
   document.getElementById('shopBalance').textContent =
     coins.toLocaleString('ru-RU');
 }
@@ -354,7 +413,65 @@ function showMessage(message) {
   const box = document.getElementById('notice');
   box.textContent = message;
   box.style.display = 'block';
-  setTimeout(() => box.style.display = 'none', 2200);
+  setTimeout(() => box.style.display = 'none', 2600);
+}
+
+function updateEnergyStatus() {
+  const status = document.getElementById('energyStatus');
+  const button = document.getElementById('earnButton');
+
+  if (blockedSeconds > 0) {
+    status.textContent = `Античит: заработок приостановлен ещё на ${blockedSeconds} сек.`;
+    button.disabled = true;
+  } else if (cooldownSeconds > 0) {
+    status.textContent = `Энергия закончилась. Восстановление: ${cooldownSeconds} сек.`;
+    button.disabled = true;
+  } else {
+    status.textContent = `Осталось тапов: ${tapsLeft} из 20`;
+    button.disabled = requestInProgress || tapsLeft <= 0;
+  }
+}
+
+function getInitData() {
+  return tg?.initData || "";
+}
+
+async function apiRequest(path) {
+  if (API_URL.includes("YOUR-SERVER-URL")) {
+    throw new Error("Сервер ещё не размещён в интернете. Сначала подключим публичный HTTPS-адрес.");
+  }
+
+  const initData = getInitData();
+  if (!initData) {
+    throw new Error("Открой XVerse через Telegram, чтобы подтвердить свой аккаунт.");
+  }
+
+  const response = await fetch(`${API_URL}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ init_data: initData })
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.detail || "Ошибка связи с сервером.");
+  }
+  return data;
+}
+
+async function loadProfile() {
+  try {
+    const data = await apiRequest("/api/me");
+    coins = data.coins;
+    tapsLeft = data.taps_left;
+    cooldownSeconds = data.cooldown_seconds;
+    blockedSeconds = data.blocked_seconds;
+    updateBalance();
+    updateEnergyStatus();
+  } catch (error) {
+    document.getElementById('energyStatus').textContent = error.message;
+    document.getElementById('earnButton').disabled = true;
+  }
 }
 
 function choose(value) {
@@ -372,6 +489,7 @@ function choose(value) {
   document.getElementById('menu').classList.remove('hidden');
 
   updateBalance();
+  loadProfile();
 }
 
 function showPage(page) {
@@ -386,7 +504,6 @@ function showPage(page) {
   updateBalance();
 }
 
-// Цена следующего улучшения
 function getPrice(item) {
   return Math.round(item.base * Math.pow(1.7, levels[item.id]));
 }
@@ -398,11 +515,9 @@ function renderShop() {
   items.forEach(item => {
     const level = levels[item.id];
     const price = getPrice(item);
-    const canBuy = coins >= price;
 
     const card = document.createElement('div');
     card.className = 'shop-card';
-
     card.innerHTML = `
       <div class="shop-top">
         <div class="shop-icon">${item.icon}</div>
@@ -412,61 +527,61 @@ function renderShop() {
           <p>Следующее улучшение: уровень ${level + 2}</p>
         </div>
       </div>
-
       <div class="level-bar">
         <div class="level-fill" style="width:${Math.min(100,(level+1)*10)}%"></div>
       </div>
-
       <p class="price">🪙 ${price.toLocaleString('ru-RU')} XCoins</p>
       <p class="note">Бонус к заработку: +${level * item.bonus}%</p>
-      <button class="primary" ${canBuy ? '' : 'disabled'}>
-        ${canBuy ? 'УЛУЧШИТЬ' : 'НЕДОСТАТОЧНО МОНЕТ'}
-      </button>
+      <button class="secondary" disabled>ПОКУПКИ СКОРО ПОЯВЯТСЯ</button>
     `;
-
-    card.querySelector('button').addEventListener('click', () => {
-      upgrade(item.id);
-    });
-
     container.appendChild(card);
   });
 }
 
-function upgrade(id) {
-  const item = items.find(x => x.id === id);
-  const price = getPrice(item);
+async function earnCoins() {
+  if (requestInProgress) return;
 
-  if (coins < price) {
-    showMessage('❌ Недостаточно XCoins!');
-    return;
+  requestInProgress = true;
+  updateEnergyStatus();
+
+  try {
+    const data = await apiRequest("/api/tap");
+
+    if (!data.success) {
+      if (data.blocked_seconds) blockedSeconds = data.blocked_seconds;
+      if (data.cooldown_seconds) cooldownSeconds = data.cooldown_seconds;
+      showMessage(data.message || "Тап не засчитан.");
+      updateEnergyStatus();
+      return;
+    }
+
+    coins = data.coins;
+    tapsLeft = data.taps_left;
+    cooldownSeconds = data.cooldown_seconds || 0;
+    updateBalance();
+    updateEnergyStatus();
+    showMessage(`💰 +${data.earned} XCoins!`);
+  } catch (error) {
+    showMessage(error.message);
+    updateEnergyStatus();
+  } finally {
+    requestInProgress = false;
+    updateEnergyStatus();
   }
-
-  // Списание и улучшение выполняются вместе
-  coins -= price;
-  levels[id]++;
-
-  saveGame();
-  updateBalance();
-  renderShop();
-
-  showMessage('✅ Улучшение куплено! Уровень повышен.');
 }
 
-function earnCoins() {
-  const bonus = items.reduce((sum,item) => {
-    return sum + levels[item.id] * item.bonus;
-  }, 0);
+function tickTimers() {
+  if (cooldownSeconds > 0) cooldownSeconds--;
+  if (blockedSeconds > 0) blockedSeconds--;
 
-  const reward = Math.round(50 * (1 + bonus / 100));
-  coins += reward;
-
-  saveGame();
-  updateBalance();
-
-  showMessage('💰 Ты заработал ' + reward + ' XCoins!');
+  if (cooldownSeconds === 0 || blockedSeconds === 0) {
+    if (cooldownSeconds === 0 && tapsLeft === 0) {
+      loadProfile();
+    }
+  }
+  updateEnergyStatus();
 }
 
-// Восстановление игры
 if (gender === 'male' || gender === 'female') {
   document.getElementById('selection').classList.add('hidden');
   document.getElementById('home').classList.remove('hidden');
@@ -479,8 +594,13 @@ if (gender === 'male' || gender === 'female') {
     gender === 'male' ? 'НИЩИЙ' : 'НИЩАЯ';
 
   updateBalance();
+  loadProfile();
 }
+
+setInterval(tickTimers, 1000);
 </script>
 
 </body>
 </html>
+
+
