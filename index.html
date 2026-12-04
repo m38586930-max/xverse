@@ -252,7 +252,71 @@ button {
   #selection .shop-card img {
     height: 27dvh !important;
   }
-}.hidden { display:none !important; }
+}
+/* XVerse: компактный главный экран и нижняя панель */
+body {
+  min-height: 100dvh;
+  padding: 10px 10px calc(76px + env(safe-area-inset-bottom));
+}
+header { margin-bottom: 10px; }
+.logo { font-size: 23px; }
+.balance { gap: 7px; margin-bottom: 8px; }
+.balance div { padding: 9px 10px; border-radius: 12px; }
+.balance h2 { margin-top: 4px; font-size: 19px; }
+.balance small { font-size: 10px; }
+.character { padding: 8px 10px; border-radius: 16px; }
+.character img {
+  height: clamp(145px, 27vh, 235px);
+  max-width: 100%;
+  object-fit: contain;
+}
+.character h2 { margin: 5px 0; font-size: 18px; }
+.character p { margin: 5px 0; font-size: 11px; }
+.section-title { margin: 9px 0 7px; font-size: 17px; }
+#home > .shop-card { padding: 9px; margin-bottom: 0; }
+#home > .shop-card > p:first-child { margin: 2px 0 8px; font-size: 12px; }
+#home #earnButton { padding: 12px 8px; }
+#home .note { margin: 5px 0 2px; font-size: 10px; }
+#home, #shop {
+  max-height: calc(100dvh - 86px - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+#home::-webkit-scrollbar, #shop::-webkit-scrollbar { display: none; }
+.menu {
+  min-height: 68px;
+  padding: 7px 5px calc(7px + env(safe-area-inset-bottom));
+  gap: 3px;
+  background: linear-gradient(180deg, #101a31, #080d1b);
+  border-top: 1px solid #2877c7;
+  box-shadow: 0 -5px 22px rgba(0, 130, 255, .16);
+}
+.menu button {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 1px solid #244c7d;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #142945, #0b1427);
+  color: #d7eaff;
+  font-size: 10px;
+  line-height: 1.15;
+  padding: 6px 2px;
+}
+.menu button.active {
+  color: #fff;
+  border-color: #31aaff;
+  box-shadow: 0 0 12px rgba(37, 161, 255, .55), inset 0 0 10px rgba(37, 161, 255, .15);
+}
+.menu span { font-size: 20px; margin-bottom: 3px; }
+#selection { height: calc(100dvh - 92px - env(safe-area-inset-bottom)); }
+@media (max-height: 700px) {
+  .character img { height: clamp(115px, 22vh, 175px); }
+  .character { padding: 5px 8px; }
+  #home > .shop-card { padding: 7px; }
+  #home #earnButton { padding: 9px 8px; }
+}
+
+.hidden { display:none !important; }
 </style>
 </head>
 
@@ -284,12 +348,20 @@ button {
 
   <div class="balance">
     <div>
-      <small>⭐ STARS</small>
-      <h2>0</h2>
+      <small>⭐ XPOINTS</small>
+      <h2 id="pointsBalance">0</h2>
     </div>
     <div>
       <small>🪙 XCOINS</small>
       <h2 id="coinBalance">0</h2>
+    </div>
+    <div>
+      <small>⚡ ЭНЕРГИЯ</small>
+      <h2 id="energyBalance">20 / 20</h2>
+    </div>
+    <div>
+      <small>🏆 УРОВЕНЬ</small>
+      <h2>1</h2>
     </div>
   </div>
 
@@ -345,6 +417,9 @@ button {
   <button onclick="showMessage('Рейтинг скоро появится!')">
     <span>🏆</span>Рейтинг
   </button>
+<button onclick="showMessage('X Игры скоро появятся!')">
+  <span>🎮</span>X Игры
+</button>
 </nav>
 
 <script>
@@ -419,6 +494,8 @@ function showMessage(message) {
 function updateEnergyStatus() {
   const status = document.getElementById('energyStatus');
   const button = document.getElementById('earnButton');
+  const energyBalance = document.getElementById('energyBalance');
+  if (energyBalance) energyBalance.textContent = `${tapsLeft} / 20`;
 
   if (blockedSeconds > 0) {
     status.textContent = `Античит: заработок приостановлен ещё на ${blockedSeconds} сек.`;
