@@ -104,6 +104,7 @@ def init_db():
                 CREATE TABLE IF NOT EXISTS players (
                     user_id BIGINT PRIMARY KEY,
                     username TEXT,
+                    display_name TEXT NOT NULL DEFAULT 'Игрок',
                     coins BIGINT NOT NULL DEFAULT 0,
                     taps_used INTEGER NOT NULL DEFAULT 0,
                     cooldown_until DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -132,6 +133,7 @@ def init_db():
                 CREATE TABLE IF NOT EXISTS players (
                     user_id INTEGER PRIMARY KEY,
                     username TEXT,
+                    display_name TEXT NOT NULL DEFAULT 'Игрок',
                     coins INTEGER DEFAULT 0,
                     taps_used INTEGER DEFAULT 0,
                     cooldown_until REAL DEFAULT 0,
@@ -155,6 +157,14 @@ def init_db():
                     claimed INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (user_id, task_date, task_id))
             """)
+
+        # Миграция для уже существующей базы: добавляем отображаемое имя без потери прогресса.
+        if DATABASE_URL:
+            db.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT 'Игрок'")
+        else:
+            columns = [row[1] for row in db.execute("PRAGMA table_info(players)").fetchall()]
+            if "display_name" not in columns:
+                db.execute("ALTER TABLE players ADD COLUMN display_name TEXT NOT NULL DEFAULT 'Игрок'")
 
 
 init_db()
@@ -195,12 +205,15 @@ def get_player(init_data):
     user = verify_telegram(init_data)
     user_id = int(user["id"])
     username = user.get("username", "")
+    display_name = " ".join(part for part in [user.get("first_name", "").strip(), user.get("last_name", "").strip()] if part).strip()
+    if not display_name:
+        display_name = username or "Игрок"
     with connect_db() as db:
         db.execute(
-            sql("INSERT INTO players (user_id, username) VALUES (?, ?) ON CONFLICT (user_id) DO NOTHING" if DATABASE_URL else "INSERT OR IGNORE INTO players (user_id, username) VALUES (?, ?)"),
-            (user_id, username),
+            sql("INSERT INTO players (user_id, username, display_name) VALUES (?, ?, ?) ON CONFLICT (user_id) DO NOTHING" if DATABASE_URL else "INSERT OR IGNORE INTO players (user_id, username, display_name) VALUES (?, ?, ?)"),
+            (user_id, username, display_name),
         )
-        db.execute(sql("UPDATE players SET username = ? WHERE user_id = ?"), (username, user_id))
+        db.execute(sql("UPDATE players SET username = ?, display_name = ? WHERE user_id = ?"), (username, display_name, user_id))
         player = db.execute(
             sql("""SELECT coins, taps_used, cooldown_until, last_tap, rapid_count, blocked_until
                FROM players WHERE user_id = ?"""),
@@ -411,6 +424,21 @@ def change_daily_progress(user_id, kind, amount=1):
                 WHERE user_id=? AND task_date=? AND task_id=?""")
             with connect_db() as db:
                 db.execute(sql(query),(amount,task["goal"],user_id,today_utc(),task["id"]))
+
+
+@app.post("/api/leaderboard")
+def get_leaderboard(request: PlayerRequest):
+    user_id, _ = get_player(request.init_data)
+    with connect_db() as db:
+        rows = db.execute(sql("""SELECT user_id, display_name, coins
+            FROM players ORDER BY coins DESC, display_name ASC LIMIT 100""")).fetchall()
+        rank_row = db.execute(sql("SELECT COUNT(*) + 1 AS rank FROM players WHERE coins > (SELECT coins FROM players WHERE user_id = ?)"), (user_id,)).fetchone()
+        me_row = db.execute(sql("SELECT coins FROM players WHERE user_id = ?"), (user_id,)).fetchone()
+    return {
+        "players": [{"rank": i + 1, "name": row["display_name"] or "Игрок", "coins": row["coins"]} for i, row in enumerate(rows)],
+        "my_rank": rank_row["rank"] if rank_row else None,
+        "my_coins": me_row["coins"] if me_row else 0,
+    }
 
 
 @app.post("/api/tasks")

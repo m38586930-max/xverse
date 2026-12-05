@@ -437,6 +437,16 @@ header { margin-bottom: 10px; }
   <div id="tasksList"><p class="note">Загружаем задания...</p></div>
 </div>
 
+<div id="rating" class="hidden">
+  <h2 class="section-title">🏆 РЕЙТИНГ XVERSE</h2>
+  <div class="shop-card task-summary">
+    <strong>ТВОЁ МЕСТО</strong>
+    <div id="myRank" style="font-size:26px;font-weight:800;margin:8px 0">—</div>
+    <p class="note" id="myRankCoins">Загружаем твой результат...</p>
+  </div>
+  <div id="leaderboardList"><p class="note">Загружаем рейтинг...</p></div>
+</div>
+
 <div id="notice" class="notice"></div>
 
 <nav class="menu hidden" id="menu">
@@ -449,7 +459,7 @@ header { margin-bottom: 10px; }
   <button id="tasksTab" onclick="showPage('tasks')">
     <span>📋</span>Задания
   </button>
-  <button onclick="showMessage('Рейтинг скоро появится!')">
+  <button id="ratingTab" onclick="showPage('rating')">
     <span>🏆</span>Рейтинг
   </button>
 <button onclick="showMessage('X Игры скоро появятся!')">
@@ -581,14 +591,16 @@ function choose(value) {
 }
 
 function showPage(page) {
-  ['home','shop','tasks'].forEach(id => {
+  ['home','shop','tasks','rating'].forEach(id => {
     document.getElementById(id).classList.toggle('hidden', id !== page);
   });
-  document.getElementById('homeTab').classList.toggle('active', page === 'home');
-  document.getElementById('shopTab').classList.toggle('active', page === 'shop');
-  document.getElementById('tasksTab').classList.toggle('active', page === 'tasks');
+  ['homeTab','shopTab','tasksTab','ratingTab'].forEach(id => {
+    const button = document.getElementById(id);
+    if (button) button.classList.toggle('active', id === page + 'Tab');
+  });
   if (page === 'shop') loadShop();
   if (page === 'tasks') loadTasks();
+  if (page === 'rating') loadLeaderboard();
   updateBalance();
 }
 
@@ -695,6 +707,36 @@ async function buyItem(itemId) {
   }
 }
 
+
+async function loadLeaderboard() {
+  const list = document.getElementById('leaderboardList');
+  list.innerHTML = '<p class="note">Загружаем рейтинг...</p>';
+  try {
+    const data = await apiRequest('/api/leaderboard');
+    document.getElementById('myRank').textContent = data.my_rank ? `#${data.my_rank}` : '—';
+    document.getElementById('myRankCoins').textContent = `Твой баланс: ${Number(data.my_coins || 0).toLocaleString('ru-RU')} XCoins`;
+    if (!data.players.length) { list.innerHTML = '<p class="note">Пока игроков нет.</p>'; return; }
+    list.innerHTML = '';
+    data.players.forEach(player => {
+      const card = document.createElement('div');
+      card.className = 'shop-card';
+      card.style.cssText = 'display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px';
+      const left = document.createElement('div');
+      left.style.cssText = 'display:flex;align-items:center;gap:10px;min-width:0';
+      const rank = document.createElement('strong');
+      rank.textContent = `#${player.rank}`;
+      rank.style.cssText = 'min-width:38px;color:#48A8FF';
+      const name = document.createElement('span');
+      name.textContent = player.name || 'Игрок';
+      name.style.cssText = 'overflow-wrap:anywhere;font-weight:700';
+      const balance = document.createElement('strong');
+      balance.textContent = `${Number(player.coins).toLocaleString('ru-RU')} 🪙`;
+      left.append(rank, name); card.append(left, balance); list.appendChild(card);
+    });
+  } catch (error) {
+    list.innerHTML = `<p class="note">${escapeHtml(error.message)}</p>`;
+  }
+}
 
 async function loadTasks() {
   const list=document.getElementById('tasksList');
