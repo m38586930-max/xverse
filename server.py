@@ -431,13 +431,41 @@ def get_leaderboard(request: PlayerRequest):
     user_id, _ = get_player(request.init_data)
     with connect_db() as db:
         rows = db.execute(sql("""SELECT user_id, display_name, coins
-            FROM players ORDER BY coins DESC, display_name ASC LIMIT 100""")).fetchall()
-        rank_row = db.execute(sql("SELECT COUNT(*) + 1 AS rank FROM players WHERE coins > (SELECT coins FROM players WHERE user_id = ?)"), (user_id,)).fetchone()
-        me_row = db.execute(sql("SELECT coins FROM players WHERE user_id = ?"), (user_id,)).fetchone()
+            FROM players
+            ORDER BY coins DESC, display_name ASC, user_id ASC
+            LIMIT 100""")).fetchall()
+
+        # Место считается по тем же правилам сортировки, что и топ-100.
+        rank_row = db.execute(sql("""SELECT COUNT(*) + 1 AS rank
+            FROM players p
+            WHERE p.coins > (SELECT coins FROM players WHERE user_id = ?)
+               OR (
+                    p.coins = (SELECT coins FROM players WHERE user_id = ?)
+                    AND (
+                        p.display_name < (SELECT display_name FROM players WHERE user_id = ?)
+                        OR (
+                            p.display_name = (SELECT display_name FROM players WHERE user_id = ?)
+                            AND p.user_id < ?
+                        )
+                    )
+               )"""), (user_id, user_id, user_id, user_id, user_id)).fetchone()
+
+        me_row = db.execute(sql("""SELECT coins, display_name
+            FROM players WHERE user_id = ?"""), (user_id,)).fetchone()
+
     return {
-        "players": [{"rank": i + 1, "name": row["display_name"] or "Игрок", "coins": row["coins"]} for i, row in enumerate(rows)],
+        "players": [
+            {
+                "rank": i + 1,
+                "name": row["display_name"] or "Игрок",
+                "coins": row["coins"],
+                "is_me": row["user_id"] == user_id,
+            }
+            for i, row in enumerate(rows)
+        ],
         "my_rank": rank_row["rank"] if rank_row else None,
         "my_coins": me_row["coins"] if me_row else 0,
+        "my_name": me_row["display_name"] if me_row else "Игрок",
     }
 
 

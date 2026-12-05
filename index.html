@@ -338,7 +338,81 @@ header { margin-bottom: 10px; }
 .task-card h3 { margin:0 0 6px; font-size:15px; }
 .task-card p { margin:0; color:#9AB0D8; font-size:12px; }
 .task-card .task-reward { color:#FFC44D; font-weight:bold; margin-top:7px; }
+
 .task-card button { min-width:105px; width:auto; padding:10px 12px; }
+
+/* Красивые места в рейтинге */
+#rating {
+  max-height: calc(100dvh - 86px - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+#rating::-webkit-scrollbar { display:none; }
+#leaderboardList .rank-card {
+  display:flex;
+  flex-direction:row;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin-bottom:8px;
+  padding:12px;
+  border:1px solid #294B83;
+  background:linear-gradient(135deg,#151E35,#10182c);
+}
+#leaderboardList .rank-left {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  min-width:0;
+}
+#leaderboardList .rank-number {
+  min-width:38px;
+  font-size:17px;
+  font-weight:900;
+  color:#9fcfff;
+}
+#leaderboardList .rank-name {
+  overflow-wrap:anywhere;
+  font-weight:700;
+}
+#leaderboardList .rank-coins {
+  white-space:nowrap;
+  color:#ffd36b;
+  font-size:13px;
+  font-weight:800;
+}
+#leaderboardList .rank-card.rank-gold {
+  border-color:#f5c84c;
+  background:linear-gradient(110deg,rgba(117,82,17,.55),#19233a 72%);
+  box-shadow:0 0 14px rgba(255,195,55,.16);
+}
+#leaderboardList .rank-card.rank-silver {
+  border-color:#b9c9dc;
+  background:linear-gradient(110deg,rgba(105,126,150,.42),#19233a 72%);
+}
+#leaderboardList .rank-card.rank-bronze {
+  border-color:#c98755;
+  background:linear-gradient(110deg,rgba(117,67,35,.48),#19233a 72%);
+}
+#leaderboardList .rank-card.rank-me {
+  outline:2px solid #2ca8ff;
+  box-shadow:0 0 16px rgba(44,168,255,.32);
+}
+.rank-you {
+  display:inline-block;
+  margin-left:6px;
+  padding:3px 6px;
+  border-radius:6px;
+  color:#dff3ff;
+  background:#15558a;
+  font-size:9px;
+  vertical-align:middle;
+}
+#myRankCard {
+  border:1px solid #299fff;
+  background:linear-gradient(135deg,#16345b,#121a30);
+  box-shadow:0 0 16px rgba(35,145,255,.18);
+}
 </style>
 </head>
 
@@ -714,24 +788,51 @@ async function loadLeaderboard() {
   try {
     const data = await apiRequest('/api/leaderboard');
     document.getElementById('myRank').textContent = data.my_rank ? `#${data.my_rank}` : '—';
-    document.getElementById('myRankCoins').textContent = `Твой баланс: ${Number(data.my_coins || 0).toLocaleString('ru-RU')} XCoins`;
-    if (!data.players.length) { list.innerHTML = '<p class="note">Пока игроков нет.</p>'; return; }
+    document.getElementById('myRankCoins').textContent =
+      `${data.my_name || 'Игрок'} · ${Number(data.my_coins || 0).toLocaleString('ru-RU')} XCoins`;
+
+    if (!data.players.length) {
+      list.innerHTML = '<p class="note">Пока игроков нет.</p>';
+      return;
+    }
+
     list.innerHTML = '';
     data.players.forEach(player => {
       const card = document.createElement('div');
-      card.className = 'shop-card';
-      card.style.cssText = 'display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px';
+      const medalClass = player.rank === 1 ? 'rank-gold'
+        : player.rank === 2 ? 'rank-silver'
+        : player.rank === 3 ? 'rank-bronze' : '';
+      card.className = `shop-card rank-card ${medalClass} ${player.is_me ? 'rank-me' : ''}`;
+
       const left = document.createElement('div');
-      left.style.cssText = 'display:flex;align-items:center;gap:10px;min-width:0';
+      left.className = 'rank-left';
+
       const rank = document.createElement('strong');
-      rank.textContent = `#${player.rank}`;
-      rank.style.cssText = 'min-width:38px;color:#48A8FF';
+      rank.className = 'rank-number';
+      const medal = player.rank === 1 ? '🥇' : player.rank === 2 ? '🥈'
+        : player.rank === 3 ? '🥉' : `#${player.rank}`;
+      rank.textContent = medal;
+
+      const nameWrap = document.createElement('div');
+      nameWrap.style.minWidth = '0';
       const name = document.createElement('span');
+      name.className = 'rank-name';
       name.textContent = player.name || 'Игрок';
-      name.style.cssText = 'overflow-wrap:anywhere;font-weight:700';
+      nameWrap.appendChild(name);
+      if (player.is_me) {
+        const you = document.createElement('span');
+        you.className = 'rank-you';
+        you.textContent = 'ЭТО ТЫ';
+        nameWrap.appendChild(you);
+      }
+
       const balance = document.createElement('strong');
+      balance.className = 'rank-coins';
       balance.textContent = `${Number(player.coins).toLocaleString('ru-RU')} 🪙`;
-      left.append(rank, name); card.append(left, balance); list.appendChild(card);
+
+      left.append(rank, nameWrap);
+      card.append(left, balance);
+      list.appendChild(card);
     });
   } catch (error) {
     list.innerHTML = `<p class="note">${escapeHtml(error.message)}</p>`;
