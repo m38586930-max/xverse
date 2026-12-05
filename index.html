@@ -277,12 +277,12 @@ header { margin-bottom: 10px; }
 #home > .shop-card > p:first-child { margin: 2px 0 8px; font-size: 12px; }
 #home #earnButton { padding: 12px 8px; }
 #home .note { margin: 5px 0 2px; font-size: 10px; }
-#home, #shop {
+#home, #shop, #tasks {
   max-height: calc(100dvh - 86px - env(safe-area-inset-bottom));
   overflow-y: auto;
   scrollbar-width: none;
 }
-#home::-webkit-scrollbar, #shop::-webkit-scrollbar { display: none; }
+#home::-webkit-scrollbar, #shop::-webkit-scrollbar, #tasks::-webkit-scrollbar { display: none; }
 .menu {
   min-height: 68px;
   padding: 7px 5px calc(7px + env(safe-area-inset-bottom));
@@ -330,6 +330,15 @@ header { margin-bottom: 10px; }
 .shop-card.is-locked { opacity: .68; border-style: dashed; }
 .shop-card.is-maxed { border-color: #3c9b73; }
 .shop-card .shop-action { margin-top: 8px; }
+
+.task-summary { margin-bottom:12px; }
+.task-summary-row { display:flex; justify-content:space-between; color:#d9ecff; }
+.task-card { display:flex; align-items:center; gap:10px; }
+.task-card .task-copy { flex:1; min-width:0; }
+.task-card h3 { margin:0 0 6px; font-size:15px; }
+.task-card p { margin:0; color:#9AB0D8; font-size:12px; }
+.task-card .task-reward { color:#FFC44D; font-weight:bold; margin-top:7px; }
+.task-card button { min-width:105px; width:auto; padding:10px 12px; }
 </style>
 </head>
 
@@ -416,6 +425,18 @@ header { margin-bottom: 10px; }
   <p class="note">Каждое следующее улучшение стоит дороже.</p>
 </div>
 
+
+<div id="tasks" class="hidden">
+  <h2 class="section-title">📋 ЕЖЕДНЕВНЫЕ ЗАДАНИЯ</h2>
+  <p class="note">Выполняй задания и забирай награды. Прогресс сохраняется на сервере.</p>
+  <div class="shop-card task-summary">
+    <div class="task-summary-row"><strong>ТВОЙ ПРОГРЕСС</strong><strong id="tasksProgress">0 / 5</strong></div>
+    <div class="level-bar"><div id="tasksProgressFill" class="level-fill" style="width:0%"></div></div>
+    <p class="note" id="tasksDate">Ежедневные задания</p>
+  </div>
+  <div id="tasksList"><p class="note">Загружаем задания...</p></div>
+</div>
+
 <div id="notice" class="notice"></div>
 
 <nav class="menu hidden" id="menu">
@@ -425,7 +446,7 @@ header { margin-bottom: 10px; }
   <button id="shopTab" onclick="showPage('shop')">
     <span>🛍️</span>Магазин
   </button>
-  <button onclick="showMessage('Задания скоро появятся!')">
+  <button id="tasksTab" onclick="showPage('tasks')">
     <span>📋</span>Задания
   </button>
   <button onclick="showMessage('Рейтинг скоро появится!')">
@@ -560,14 +581,14 @@ function choose(value) {
 }
 
 function showPage(page) {
-  ['home','shop'].forEach(id => {
+  ['home','shop','tasks'].forEach(id => {
     document.getElementById(id).classList.toggle('hidden', id !== page);
   });
-
   document.getElementById('homeTab').classList.toggle('active', page === 'home');
   document.getElementById('shopTab').classList.toggle('active', page === 'shop');
-
+  document.getElementById('tasksTab').classList.toggle('active', page === 'tasks');
   if (page === 'shop') loadShop();
+  if (page === 'tasks') loadTasks();
   updateBalance();
 }
 
@@ -674,6 +695,37 @@ async function buyItem(itemId) {
   }
 }
 
+
+async function loadTasks() {
+  const list=document.getElementById('tasksList');
+  list.innerHTML='<p class="note">Загружаем задания...</p>';
+  try {
+    const data=await apiRequest('/api/tasks');
+    document.getElementById('tasksProgress').textContent=`${data.completed} / ${data.total}`;
+    document.getElementById('tasksProgressFill').style.width=`${data.completed/data.total*100}%`;
+    document.getElementById('tasksDate').textContent=`Обновление заданий: ${data.date} (UTC)`;
+    list.innerHTML='';
+    data.tasks.forEach(task=>{
+      const card=document.createElement('div');
+      card.className='shop-card task-card';
+      const action=task.claimed?'<button class="secondary" disabled>ПОЛУЧЕНО</button>':
+        task.completed?`<button class="primary" onclick="claimTask('${task.id}')">ЗАБРАТЬ</button>`:
+        '<button class="secondary" disabled>В ПРОЦЕССЕ</button>';
+      card.innerHTML=`<div class="task-copy"><h3>${escapeHtml(task.title)}</h3>
+        <p>${escapeHtml(task.description)}</p><p style="margin-top:6px">Прогресс: ${Math.min(task.progress,task.goal)} / ${task.goal}</p>
+        <div class="task-reward">🪙 Награда: ${Number(task.reward).toLocaleString('ru-RU')} XCoins</div></div>${action}`;
+      list.appendChild(card);
+    });
+  } catch(error) { list.innerHTML=`<p class="note">${escapeHtml(error.message)}</p>`; }
+}
+
+async function claimTask(taskId) {
+  try {
+    const data=await apiRequest('/api/tasks/claim',{item_id:taskId});
+    coins=data.coins; updateBalance(); showMessage(data.message); await loadTasks();
+  } catch(error) { showMessage(error.message); }
+}
+
 async function earnCoins() {
   if (requestInProgress) return;
 
@@ -699,6 +751,7 @@ async function earnCoins() {
       updateLevel(shopState?.level || 1, shopState?.level_name || 'Нищий', data.bonus_percent, data.reward_per_tap);
     }
     showMessage(`💰 +${data.earned} XCoins!`);
+    if (!document.getElementById('tasks').classList.contains('hidden')) loadTasks();
   } catch (error) {
     showMessage(error.message);
   } finally {

@@ -3,7 +3,8 @@ import json
 import time
 import hmac
 import hashlib
-import sqlite3
+import psycopg
+from psycopg.rows import dict_row
 import math
 from urllib.parse import parse_qsl
 
@@ -26,7 +27,8 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
-DB_NAME = "xverse.db"
+DATABASE_URL = os.getenv("DATABASE_URL")
+DB_NAME = "xverse.db"  # локальный резервный режим, если DATABASE_URL не задан
 BASE_REWARD = 25
 MAX_TAPS = 20
 ENERGY_WAIT = 300
@@ -73,34 +75,86 @@ SHOP_ITEMS = [
 ]
 
 
+
+DAILY_TASKS = [
+    {"id":"login","title":"Зайти в XVerse","description":"Открой игру сегодня","goal":1,"reward":100,"kind":"login"},
+    {"id":"tap20","title":"Сделать 20 нажатий","description":"Заработай монеты нажатием кнопки","goal":20,"reward":150,"kind":"taps"},
+    {"id":"earn500","title":"Заработать 500 XCoins","description":"Получи 500 XCoins за сегодня","goal":500,"reward":200,"kind":"earned"},
+    {"id":"buy1","title":"Купить предмет","description":"Соверши одну покупку в магазине","goal":1,"reward":250,"kind":"purchases"},
+    {"id":"upgrade1","title":"Улучшить предмет","description":"Прокачай любой предмет","goal":1,"reward":250,"kind":"upgrades"},
+]
+
 def connect_db():
+    if DATABASE_URL:
+        return psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=15)
+    import sqlite3
     db = sqlite3.connect(DB_NAME, timeout=15)
     db.row_factory = sqlite3.Row
     return db
 
 
+def sql(query):
+    return query.replace("?", "%s") if DATABASE_URL else query
+
+
 def init_db():
     with connect_db() as db:
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS players (
-                user_id INTEGER PRIMARY KEY,
-                username TEXT,
-                coins INTEGER DEFAULT 0,
-                taps_used INTEGER DEFAULT 0,
-                cooldown_until REAL DEFAULT 0,
-                last_tap REAL DEFAULT 0,
-                rapid_count INTEGER DEFAULT 0,
-                blocked_until REAL DEFAULT 0
-            )
-        """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS player_items (
-                user_id INTEGER NOT NULL,
-                item_id TEXT NOT NULL,
-                level INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (user_id, item_id)
-            )
-        """)
+        if DATABASE_URL:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS players (
+                    user_id BIGINT PRIMARY KEY,
+                    username TEXT,
+                    coins BIGINT NOT NULL DEFAULT 0,
+                    taps_used INTEGER NOT NULL DEFAULT 0,
+                    cooldown_until DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    last_tap DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    rapid_count INTEGER NOT NULL DEFAULT 0,
+                    blocked_until DOUBLE PRECISION NOT NULL DEFAULT 0
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS player_items (
+                    user_id BIGINT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    level INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (user_id, item_id)
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS daily_task_progress (
+                    user_id BIGINT NOT NULL, task_date TEXT NOT NULL,
+                    task_id TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0,
+                    claimed BOOLEAN NOT NULL DEFAULT FALSE,
+                    PRIMARY KEY (user_id, task_date, task_id))
+            """)
+        else:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS players (
+                    user_id INTEGER PRIMARY KEY,
+                    username TEXT,
+                    coins INTEGER DEFAULT 0,
+                    taps_used INTEGER DEFAULT 0,
+                    cooldown_until REAL DEFAULT 0,
+                    last_tap REAL DEFAULT 0,
+                    rapid_count INTEGER DEFAULT 0,
+                    blocked_until REAL DEFAULT 0
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS player_items (
+                    user_id INTEGER NOT NULL,
+                    item_id TEXT NOT NULL,
+                    level INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (user_id, item_id)
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS daily_task_progress (
+                    user_id INTEGER NOT NULL, task_date TEXT NOT NULL,
+                    task_id TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0,
+                    claimed INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (user_id, task_date, task_id))
+            """)
 
 
 init_db()
@@ -143,13 +197,13 @@ def get_player(init_data):
     username = user.get("username", "")
     with connect_db() as db:
         db.execute(
-            "INSERT OR IGNORE INTO players (user_id, username) VALUES (?, ?)",
+            sql("INSERT INTO players (user_id, username) VALUES (?, ?) ON CONFLICT (user_id) DO NOTHING" if DATABASE_URL else "INSERT OR IGNORE INTO players (user_id, username) VALUES (?, ?)"),
             (user_id, username),
         )
-        db.execute("UPDATE players SET username = ? WHERE user_id = ?", (username, user_id))
+        db.execute(sql("UPDATE players SET username = ? WHERE user_id = ?"), (username, user_id))
         player = db.execute(
-            """SELECT coins, taps_used, cooldown_until, last_tap, rapid_count, blocked_until
-               FROM players WHERE user_id = ?""",
+            sql("""SELECT coins, taps_used, cooldown_until, last_tap, rapid_count, blocked_until
+               FROM players WHERE user_id = ?"""),
             (user_id,),
         ).fetchone()
     return user_id, player
@@ -180,7 +234,7 @@ def price_schedule(tier):
 def get_shop_state(user_id):
     with connect_db() as db:
         rows = db.execute(
-            "SELECT item_id, level FROM player_items WHERE user_id = ?",
+            sql("SELECT item_id, level FROM player_items WHERE user_id = ?"),
             (user_id,),
         ).fetchall()
     levels = {row["item_id"]: row["level"] for row in rows}
@@ -235,14 +289,14 @@ def home():
 @app.post("/api/me")
 def get_profile(request: PlayerRequest):
     user_id, player = get_player(request.init_data)
-    coins, taps, cooldown, last_tap, rapid, blocked = player
+    coins, taps, cooldown, last_tap, rapid, blocked = (player["coins"], player["taps_used"], player["cooldown_until"], player["last_tap"], player["rapid_count"], player["blocked_until"])
     now = time.time()
 
     if cooldown and now >= cooldown:
         with connect_db() as db:
             db.execute(
-                """UPDATE players SET taps_used = 0, cooldown_until = 0,
-                   last_tap = 0, rapid_count = 0 WHERE user_id = ?""",
+                sql("""UPDATE players SET taps_used = 0, cooldown_until = 0,
+                   last_tap = 0, rapid_count = 0 WHERE user_id = ?"""),
                 (user_id,),
             )
         taps = 0
@@ -279,17 +333,17 @@ def buy_item(request: BuyRequest):
     tier = item["tier"]
     cfg = TIER_CONFIG[tier]
     with connect_db() as db:
-        db.execute("BEGIN IMMEDIATE")
-        player = db.execute("SELECT coins FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        db.execute("BEGIN")
+        player = db.execute(sql("SELECT coins FROM players WHERE user_id = ?" + (" FOR UPDATE" if DATABASE_URL else "")), (user_id,)).fetchone()
         current_level_row = db.execute(
-            "SELECT level FROM player_items WHERE user_id = ? AND item_id = ?",
+            sql("SELECT level FROM player_items WHERE user_id = ? AND item_id = ?"),
             (user_id, item["id"]),
         ).fetchone()
         current_level = current_level_row["level"] if current_level_row else 0
 
         # Проверяем открытый уровень по состоянию предметов предыдущих уровней.
         all_levels_rows = db.execute(
-            "SELECT item_id, level FROM player_items WHERE user_id = ?",
+            sql("SELECT item_id, level FROM player_items WHERE user_id = ?"),
             (user_id,),
         ).fetchall()
         owned_levels = {row["item_id"]: row["level"] for row in all_levels_rows}
@@ -312,13 +366,15 @@ def buy_item(request: BuyRequest):
 
         new_coins = player["coins"] - price
         new_level = current_level + 1
-        db.execute("UPDATE players SET coins = ? WHERE user_id = ?", (new_coins, user_id))
+        db.execute(sql("UPDATE players SET coins = ? WHERE user_id = ?"), (new_coins, user_id))
         db.execute(
-            """INSERT INTO player_items (user_id, item_id, level) VALUES (?, ?, ?)
-               ON CONFLICT(user_id, item_id) DO UPDATE SET level = excluded.level""",
+            sql("""INSERT INTO player_items (user_id, item_id, level) VALUES (?, ?, ?)
+               ON CONFLICT(user_id, item_id) DO UPDATE SET level = excluded.level"""),
             (user_id, item["id"], new_level),
         )
 
+    change_daily_progress(user_id, "purchases", 1)
+    change_daily_progress(user_id, "upgrades", 1)
     shop = get_shop_state(user_id)
     return {
         "success": True,
@@ -330,10 +386,73 @@ def buy_item(request: BuyRequest):
     }
 
 
+
+def today_utc():
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def ensure_daily_tasks(user_id):
+    with connect_db() as db:
+        for task in DAILY_TASKS:
+            db.execute(
+                sql("""INSERT INTO daily_task_progress
+                (user_id, task_date, task_id, progress, claimed)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, task_date, task_id) DO NOTHING"""),
+                (user_id, today_utc(), task["id"], 1 if task["kind"]=="login" else 0, False if DATABASE_URL else 0),
+            )
+
+
+def change_daily_progress(user_id, kind, amount=1):
+    ensure_daily_tasks(user_id)
+    for task in DAILY_TASKS:
+        if task["kind"] == kind:
+            query = ("""UPDATE daily_task_progress SET progress=LEAST(progress + %s, %s)
+                WHERE user_id=%s AND task_date=%s AND task_id=%s""") if DATABASE_URL else ("""UPDATE daily_task_progress SET progress=MIN(progress + ?, ?)
+                WHERE user_id=? AND task_date=? AND task_id=?""")
+            with connect_db() as db:
+                db.execute(sql(query),(amount,task["goal"],user_id,today_utc(),task["id"]))
+
+
+@app.post("/api/tasks")
+def get_tasks(request: PlayerRequest):
+    user_id, _ = get_player(request.init_data)
+    ensure_daily_tasks(user_id)
+    with connect_db() as db:
+        rows=db.execute(sql("SELECT task_id,progress,claimed FROM daily_task_progress WHERE user_id=? AND task_date=?"),(user_id,today_utc())).fetchall()
+    states={r["task_id"]:r for r in rows}
+    items=[]
+    for task in DAILY_TASKS:
+        row=states.get(task["id"])
+        progress=int(row["progress"]) if row else 0
+        claimed=bool(row["claimed"]) if row else False
+        items.append({**task,"progress":min(progress,task["goal"]),"completed":progress>=task["goal"],"claimed":claimed})
+    return {"date":today_utc(),"tasks":items,"completed":sum(x["completed"] for x in items),"total":len(items)}
+
+
+@app.post("/api/tasks/claim")
+def claim_task(request: BuyRequest):
+    user_id,_=get_player(request.init_data)
+    task=next((x for x in DAILY_TASKS if x["id"]==request.item_id),None)
+    if task is None:
+        raise HTTPException(404,"Такого задания нет")
+    ensure_daily_tasks(user_id)
+    with connect_db() as db:
+        lock_query = ("SELECT progress,claimed FROM daily_task_progress WHERE user_id=%s AND task_date=%s AND task_id=%s FOR UPDATE") if DATABASE_URL else ("SELECT progress,claimed FROM daily_task_progress WHERE user_id=? AND task_date=? AND task_id=?")
+        row=db.execute(sql(lock_query),(user_id,today_utc(),task["id"])).fetchone()
+        if not row or int(row["progress"])<task["goal"]:
+            raise HTTPException(400,"Задание ещё не выполнено")
+        if bool(row["claimed"]):
+            raise HTTPException(400,"Награда за это задание уже получена")
+        db.execute(sql("UPDATE daily_task_progress SET claimed=? WHERE user_id=? AND task_date=? AND task_id=?"),(True if DATABASE_URL else 1,user_id,today_utc(),task["id"]))
+        db.execute(sql("UPDATE players SET coins=coins+? WHERE user_id=?"),(task["reward"],user_id))
+        player=db.execute(sql("SELECT coins FROM players WHERE user_id=?"),(user_id,)).fetchone()
+    return {"success":True,"message":f"Получено {task['reward']} XCoins!","coins":player["coins"]}
+
+
 @app.post("/api/tap")
 def tap(request: PlayerRequest):
     user_id, player = get_player(request.init_data)
-    coins, taps, cooldown, last_tap, rapid, blocked = player
+    coins, taps, cooldown, last_tap, rapid, blocked = (player["coins"], player["taps_used"], player["cooldown_until"], player["last_tap"], player["rapid_count"], player["blocked_until"])
     now = time.time()
 
     if blocked > now:
@@ -350,22 +469,24 @@ def tap(request: PlayerRequest):
         if rapid >= 3:
             with connect_db() as db:
                 db.execute(
-                    "UPDATE players SET rapid_count = ?, blocked_until = ?, last_tap = ? WHERE user_id = ?",
+                    sql("UPDATE players SET rapid_count = ?, blocked_until = ?, last_tap = ? WHERE user_id = ?"),
                     (rapid, now + 300, now, user_id),
                 )
             return {"success": False, "message": "Подозрительная активность. Заработок остановлен на 5 минут.", "blocked_seconds": 300}
         with connect_db() as db:
-            db.execute("UPDATE players SET rapid_count = ?, last_tap = ? WHERE user_id = ?", (rapid, now, user_id))
+            db.execute(sql("UPDATE players SET rapid_count = ?, last_tap = ? WHERE user_id = ?"), (rapid, now, user_id))
         return {"success": False, "warning": True, "message": "Слишком быстрые нажатия. Пожалуйста, нажимай вручную."}
 
     rapid = 0
     if taps >= MAX_TAPS:
         with connect_db() as db:
-            db.execute("UPDATE players SET cooldown_until = ? WHERE user_id = ?", (now + ENERGY_WAIT, user_id))
+            db.execute(sql("UPDATE players SET cooldown_until = ? WHERE user_id = ?"), (now + ENERGY_WAIT, user_id))
         return {"success": False, "message": "Энергия закончилась. Подожди 5 минут.", "cooldown_seconds": ENERGY_WAIT}
 
     shop = get_shop_state(user_id)
     reward = shop["reward_per_tap"]
+    change_daily_progress(user_id, "taps", 1)
+    change_daily_progress(user_id, "earned", reward)
     coins += reward
     taps += 1
     if taps >= MAX_TAPS:
@@ -373,8 +494,8 @@ def tap(request: PlayerRequest):
 
     with connect_db() as db:
         db.execute(
-            """UPDATE players SET coins = ?, taps_used = ?, cooldown_until = ?,
-               last_tap = ?, rapid_count = 0 WHERE user_id = ?""",
+            sql("""UPDATE players SET coins = ?, taps_used = ?, cooldown_until = ?,
+               last_tap = ?, rapid_count = 0 WHERE user_id = ?"""),
             (coins, taps, cooldown, now, user_id),
         )
 
