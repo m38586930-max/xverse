@@ -213,7 +213,17 @@ def get_player(init_data):
             sql("INSERT INTO players (user_id, username, display_name) VALUES (?, ?, ?) ON CONFLICT (user_id) DO NOTHING" if DATABASE_URL else "INSERT OR IGNORE INTO players (user_id, username, display_name) VALUES (?, ?, ?)"),
             (user_id, username, display_name),
         )
-        db.execute(sql("UPDATE players SET username = ?, display_name = ? WHERE user_id = ?"), (username, display_name, user_id))
+        update_profile_sql = (
+            """UPDATE players SET username = ?, display_name = ?
+               WHERE user_id = ? AND
+               (username IS DISTINCT FROM ? OR display_name IS DISTINCT FROM ?)"""
+            if DATABASE_URL else
+            """UPDATE players SET username = ?, display_name = ?
+               WHERE user_id = ? AND
+               (username IS NOT ? OR display_name IS NOT ?)"""
+        )
+        db.execute(sql(update_profile_sql),
+                   (username, display_name, user_id, username, display_name))
         player = db.execute(
             sql("""SELECT coins, taps_used, cooldown_until, last_tap, rapid_count, blocked_until
                FROM players WHERE user_id = ?"""),
@@ -507,53 +517,112 @@ def claim_task(request: BuyRequest):
 
 @app.post("/api/tap")
 def tap(request: PlayerRequest):
-    user_id, player = get_player(request.init_data)
-    coins, taps, cooldown, last_tap, rapid, blocked = (player["coins"], player["taps_used"], player["cooldown_until"], player["last_tap"], player["rapid_count"], player["blocked_until"])
+    # Telegram signature is checked before touching the database.
+    user = verify_telegram(request.init_data)
+    user_id = int(user["id"])
     now = time.time()
-
-    if blocked > now:
-        return {"success": False, "message": "Заработок временно заблокирован", "blocked_seconds": int(blocked - now)}
-
-    if cooldown > now:
-        return {"success": False, "message": "Энергия восстанавливается", "cooldown_seconds": int(cooldown - now)}
-
-    if cooldown and now >= cooldown:
-        taps, cooldown, last_tap, rapid = 0, 0, 0, 0
-
-    if last_tap and now - last_tap < MIN_TAP_INTERVAL:
-        rapid += 1
-        if rapid >= 3:
-            with connect_db() as db:
-                db.execute(
-                    sql("UPDATE players SET rapid_count = ?, blocked_until = ?, last_tap = ? WHERE user_id = ?"),
-                    (rapid, now + 300, now, user_id),
-                )
-            return {"success": False, "message": "Подозрительная активность. Заработок остановлен на 5 минут.", "blocked_seconds": 300}
-        with connect_db() as db:
-            db.execute(sql("UPDATE players SET rapid_count = ?, last_tap = ? WHERE user_id = ?"), (rapid, now, user_id))
-        return {"success": False, "warning": True, "message": "Слишком быстрые нажатия. Пожалуйста, нажимай вручную."}
-
-    rapid = 0
-    if taps >= MAX_TAPS:
-        with connect_db() as db:
-            db.execute(sql("UPDATE players SET cooldown_until = ? WHERE user_id = ?"), (now + ENERGY_WAIT, user_id))
-        return {"success": False, "message": "Энергия закончилась. Подожди 5 минут.", "cooldown_seconds": ENERGY_WAIT}
-
-    shop = get_shop_state(user_id)
-    reward = shop["reward_per_tap"]
-    change_daily_progress(user_id, "taps", 1)
-    change_daily_progress(user_id, "earned", reward)
-    coins += reward
-    taps += 1
-    if taps >= MAX_TAPS:
-        cooldown = now + ENERGY_WAIT
+    task_date = today_utc()
 
     with connect_db() as db:
-        db.execute(
-            sql("""UPDATE players SET coins = ?, taps_used = ?, cooldown_until = ?,
-               last_tap = ?, rapid_count = 0 WHERE user_id = ?"""),
-            (coins, taps, cooldown, now, user_id),
+        # Lock this player's row so two concurrent taps cannot spend the same energy
+        # or overwrite each other's coin balance.
+        lock_sql = (
+            "SELECT coins, taps_used, cooldown_until, last_tap, rapid_count, blocked_until "
+            "FROM players WHERE user_id = %s FOR UPDATE"
+        ) if DATABASE_URL else (
+            "SELECT coins, taps_used, cooldown_until, last_tap, rapid_count, blocked_until "
+            "FROM players WHERE user_id = ?"
         )
+        player = db.execute(sql(lock_sql), (user_id,)).fetchone()
+        if player is None:
+            raise HTTPException(401, "Игрок не найден. Перезапусти XVerse.")
+
+        coins = int(player["coins"])
+        taps = int(player["taps_used"])
+        cooldown = float(player["cooldown_until"] or 0)
+        last_tap = float(player["last_tap"] or 0)
+        rapid = int(player["rapid_count"] or 0)
+        blocked = float(player["blocked_until"] or 0)
+
+        if blocked > now:
+            return {"success": False, "message": "Заработок временно заблокирован",
+                    "blocked_seconds": int(blocked - now)}
+
+        if cooldown > now:
+            return {"success": False, "message": "Энергия восстанавливается",
+                    "cooldown_seconds": int(cooldown - now)}
+
+        if cooldown and now >= cooldown:
+            taps, cooldown, last_tap, rapid = 0, 0, 0, 0
+
+        if last_tap and now - last_tap < MIN_TAP_INTERVAL:
+            rapid += 1
+            if rapid >= 3:
+                db.execute(sql("""UPDATE players SET rapid_count=?, blocked_until=?,
+                                  last_tap=? WHERE user_id=?"""),
+                           (rapid, now + 300, now, user_id))
+                return {"success": False,
+                        "message": "Подозрительная активность. Заработок остановлен на 5 минут.",
+                        "blocked_seconds": 300}
+            db.execute(sql("UPDATE players SET rapid_count=?, last_tap=? WHERE user_id=?"),
+                       (rapid, now, user_id))
+            return {"success": False, "warning": True,
+                    "message": "Слишком быстрые нажатия. Пожалуйста, нажимай вручную."}
+
+        if taps >= MAX_TAPS:
+            cooldown = now + ENERGY_WAIT
+            db.execute(sql("UPDATE players SET cooldown_until=? WHERE user_id=?"),
+                       (cooldown, user_id))
+            return {"success": False, "message": "Энергия закончилась. Подожди 5 минут.",
+                    "cooldown_seconds": ENERGY_WAIT}
+
+        # Read all owned upgrades in this same DB connection; no extra shop request.
+        item_rows = db.execute(sql(
+            "SELECT item_id, level FROM player_items WHERE user_id=?"
+        ), (user_id,)).fetchall()
+        total_bonus = 0.0
+        for row in item_rows:
+            item = next((x for x in SHOP_ITEMS if x["id"] == row["item_id"]), None)
+            if item:
+                total_bonus += int(row["level"]) * TIER_CONFIG[item["tier"]]["bonus"]
+
+        reward = int(math.floor(BASE_REWARD * (1 + total_bonus / 100) + 0.5))
+        coins += reward
+        taps += 1
+        cooldown = now + ENERGY_WAIT if taps >= MAX_TAPS else 0.0
+
+        db.execute(sql("""UPDATE players SET coins=?, taps_used=?, cooldown_until=?,
+                          last_tap=?, rapid_count=0 WHERE user_id=?"""),
+                   (coins, taps, cooldown, now, user_id))
+
+        # Update both daily counters in this same transaction. This replaces
+        # several separate DB connections and repeated INSERTs on every tap.
+        if DATABASE_URL:
+            db.execute("""INSERT INTO daily_task_progress
+                (user_id, task_date, task_id, progress, claimed)
+                VALUES (%s, %s, 'tap20', 1, FALSE)
+                ON CONFLICT(user_id, task_date, task_id)
+                DO UPDATE SET progress=LEAST(daily_task_progress.progress + 1, 20)""",
+                (user_id, task_date))
+            db.execute("""INSERT INTO daily_task_progress
+                (user_id, task_date, task_id, progress, claimed)
+                VALUES (%s, %s, 'earn500', %s, FALSE)
+                ON CONFLICT(user_id, task_date, task_id)
+                DO UPDATE SET progress=LEAST(daily_task_progress.progress + EXCLUDED.progress, 500)""",
+                (user_id, task_date, reward))
+        else:
+            db.execute("""INSERT INTO daily_task_progress
+                (user_id, task_date, task_id, progress, claimed)
+                VALUES (?, ?, 'tap20', 1, 0)
+                ON CONFLICT(user_id, task_date, task_id)
+                DO UPDATE SET progress=MIN(daily_task_progress.progress + 1, 20)""",
+                (user_id, task_date))
+            db.execute("""INSERT INTO daily_task_progress
+                (user_id, task_date, task_id, progress, claimed)
+                VALUES (?, ?, 'earn500', ?, 0)
+                ON CONFLICT(user_id, task_date, task_id)
+                DO UPDATE SET progress=MIN(daily_task_progress.progress + excluded.progress, 500)""",
+                (user_id, task_date, reward))
 
     return {
         "success": True,
@@ -562,6 +631,6 @@ def tap(request: PlayerRequest):
         "taps_used": taps,
         "taps_left": MAX_TAPS - taps,
         "cooldown_seconds": max(0, int(cooldown - now)),
-        "bonus_percent": shop["bonus_percent"],
+        "bonus_percent": round(total_bonus, 2),
         "reward_per_tap": reward,
     }

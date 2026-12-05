@@ -558,6 +558,10 @@ let blockedSeconds = 0;
 let requestInProgress = false;
 let buyingItem = false;
 let shopState = null;
+let shopLoaded = false;
+let tasksLoaded = false;
+let leaderboardLoaded = false;
+let profileLoaded = false;
 
 function saveGame() {
   localStorage.setItem('xverse_gender', gender);
@@ -630,9 +634,11 @@ async function apiRequest(path, extra = {}) {
   return data;
 }
 
-async function loadProfile() {
+async function loadProfile(force = false) {
+  if (profileLoaded && !force) return;
   try {
     const data = await apiRequest("/api/me");
+    profileLoaded = true;
     coins = data.coins;
     tapsLeft = data.taps_left;
     cooldownSeconds = data.cooldown_seconds;
@@ -644,6 +650,17 @@ async function loadProfile() {
     document.getElementById('energyStatus').textContent = error.message;
     document.getElementById('earnButton').disabled = true;
   }
+}
+
+async function preloadAll() {
+  // Start all screens in parallel while the player is already seeing the home screen.
+  // Their results are cached, so opening tabs later does not trigger another wait.
+  await Promise.allSettled([
+    loadProfile(true),
+    loadShop(true),
+    loadTasks(true),
+    loadLeaderboard(true)
+  ]);
 }
 
 function choose(value) {
@@ -661,7 +678,7 @@ function choose(value) {
   document.getElementById('menu').classList.remove('hidden');
 
   updateBalance();
-  loadProfile();
+  preloadAll();
 }
 
 function showPage(page) {
@@ -672,9 +689,9 @@ function showPage(page) {
     const button = document.getElementById(id);
     if (button) button.classList.toggle('active', id === page + 'Tab');
   });
-  if (page === 'shop') loadShop();
-  if (page === 'tasks') loadTasks();
-  if (page === 'rating') loadLeaderboard();
+  if (page === 'shop' && !shopLoaded) loadShop();
+  if (page === 'tasks' && !tasksLoaded) loadTasks();
+  if (page === 'rating' && !leaderboardLoaded) loadLeaderboard();
   updateBalance();
 }
 
@@ -684,11 +701,13 @@ function escapeHtml(value) {
   })[char]);
 }
 
-async function loadShop() {
+async function loadShop(force = false) {
   const container = document.getElementById('shopItems');
+  if (shopLoaded && !force && shopState) { renderShop(); return; }
   container.innerHTML = '<p class="note">Загружаем магазин...</p>';
   try {
     shopState = await apiRequest('/api/shop');
+    shopLoaded = true;
     coins = shopState.coins;
     updateBalance();
     updateLevel(shopState.level, shopState.level_name, shopState.bonus_percent, shopState.reward_per_tap);
@@ -759,6 +778,9 @@ async function buyItem(itemId) {
   try {
     const data = await apiRequest('/api/buy', { item_id: itemId });
     coins = data.coins;
+    shopLoaded = true;
+    tasksLoaded = false;
+    leaderboardLoaded = false;
     shopState = {
       coins: data.coins,
       items: data.items,
@@ -771,7 +793,6 @@ async function buyItem(itemId) {
     updateLevel(data.level, data.level_name, data.bonus_percent, data.reward_per_tap);
     showMessage(data.message);
     renderShop();
-    loadProfile();
   } catch (error) {
     showMessage(error.message);
     await loadShop();
@@ -782,11 +803,13 @@ async function buyItem(itemId) {
 }
 
 
-async function loadLeaderboard() {
+async function loadLeaderboard(force = false) {
   const list = document.getElementById('leaderboardList');
+  if (leaderboardLoaded && !force) return;
   list.innerHTML = '<p class="note">Загружаем рейтинг...</p>';
   try {
     const data = await apiRequest('/api/leaderboard');
+    leaderboardLoaded = true;
     document.getElementById('myRank').textContent = data.my_rank ? `#${data.my_rank}` : '—';
     document.getElementById('myRankCoins').textContent =
       `${data.my_name || 'Игрок'} · ${Number(data.my_coins || 0).toLocaleString('ru-RU')} XCoins`;
@@ -839,11 +862,13 @@ async function loadLeaderboard() {
   }
 }
 
-async function loadTasks() {
+async function loadTasks(force = false) {
   const list=document.getElementById('tasksList');
+  if (tasksLoaded && !force) return;
   list.innerHTML='<p class="note">Загружаем задания...</p>';
   try {
     const data=await apiRequest('/api/tasks');
+    tasksLoaded = true;
     document.getElementById('tasksProgress').textContent=`${data.completed} / ${data.total}`;
     document.getElementById('tasksProgressFill').style.width=`${data.completed/data.total*100}%`;
     document.getElementById('tasksDate').textContent=`Обновление заданий: ${data.date} (UTC)`;
@@ -865,7 +890,7 @@ async function loadTasks() {
 async function claimTask(taskId) {
   try {
     const data=await apiRequest('/api/tasks/claim',{item_id:taskId});
-    coins=data.coins; updateBalance(); showMessage(data.message); await loadTasks();
+    coins=data.coins; updateBalance(); showMessage(data.message); tasksLoaded = false; await loadTasks(true);
   } catch(error) { showMessage(error.message); }
 }
 
@@ -894,7 +919,9 @@ async function earnCoins() {
       updateLevel(shopState?.level || 1, shopState?.level_name || 'Нищий', data.bonus_percent, data.reward_per_tap);
     }
     showMessage(`💰 +${data.earned} XCoins!`);
-    if (!document.getElementById('tasks').classList.contains('hidden')) loadTasks();
+    leaderboardLoaded = false;
+    tasksLoaded = false;
+    if (!document.getElementById('tasks').classList.contains('hidden')) loadTasks(true);
   } catch (error) {
     showMessage(error.message);
   } finally {
@@ -925,7 +952,7 @@ if (gender === 'male' || gender === 'female') {
     gender === 'male' ? 'НИЩИЙ' : 'НИЩАЯ';
 
   updateBalance();
-  loadProfile();
+  preloadAll();
 }
 
 setInterval(tickTimers, 1000);
