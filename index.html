@@ -444,7 +444,7 @@ header { margin-bottom: 10px; }
 
   <div class="balance">
     <div>
-      <small>⭐ XPOINTS</small>
+      <small>⭐ XSTARS</small>
       <h2 id="pointsBalance">0</h2>
     </div>
     <div>
@@ -551,6 +551,7 @@ if (tg) {
 const API_URL = "https://xverse-7jrr.onrender.com";
 const REWARD = 25;
 let coins = 0;
+let xstars = 0;
 let gender = localStorage.getItem('xverse_gender');
 let tapsLeft = 20;
 let cooldownSeconds = 0;
@@ -573,6 +574,8 @@ function updateBalance() {
   const shopBalance = document.getElementById('shopBalance');
   if (coinBalance) coinBalance.textContent = formatted;
   if (shopBalance) shopBalance.textContent = formatted;
+  const starsBalance = document.getElementById('pointsBalance');
+  if (starsBalance) starsBalance.textContent = Number(xstars || 0).toLocaleString('ru-RU');
 }
 
 function updateLevel(level, levelName, bonus, reward) {
@@ -640,6 +643,7 @@ async function loadProfile(force = false) {
     const data = await apiRequest("/api/me");
     profileLoaded = true;
     coins = data.coins;
+    xstars = data.xstars || 0;
     tapsLeft = data.taps_left;
     cooldownSeconds = data.cooldown_seconds;
     blockedSeconds = data.blocked_seconds;
@@ -884,7 +888,37 @@ async function loadTasks(force = false) {
         <div class="task-reward">🪙 Награда: ${Number(task.reward).toLocaleString('ru-RU')} XCoins</div></div>${action}`;
       list.appendChild(card);
     });
+    const sponsorData = await apiRequest('/api/sponsor-tasks');
+    sponsorData.tasks.forEach(task => {
+      const card = document.createElement('div');
+      card.className = 'shop-card task-card';
+      const action = task.claimed
+        ? '<button class="secondary" disabled>ПОЛУЧЕНО</button>'
+        : task.limit_reached
+          ? '<button class="secondary" disabled>ЛИМИТ ИСЧЕРПАН</button>'
+          : `<button class="primary" onclick="claimSponsorTask(${Number(task.id)})">ПРОВЕРИТЬ ПОДПИСКУ</button>`;
+      card.innerHTML = `<div class="task-copy"><h3>🤝 ${escapeHtml(task.title)}</h3>
+        <p>${escapeHtml(task.description)}</p>
+        <p><a href="${escapeHtml(task.channel_url)}" target="_blank" rel="noopener">Открыть Telegram-канал</a></p>
+        <div class="task-reward">🎁 Награда: ${Number(task.reward_amount).toLocaleString('ru-RU')} ${escapeHtml(task.reward_type)}</div>
+        <p class="note">Выполнено: ${task.completed_count} / ${task.completion_limit}</p></div>${action}`;
+      list.appendChild(card);
+    });
   } catch(error) { list.innerHTML=`<p class="note">${escapeHtml(error.message)}</p>`; }
+}
+
+async function claimSponsorTask(taskId) {
+  try {
+    const data = await apiRequest('/api/sponsor-tasks/claim', { item_id: String(taskId) });
+    coins = data.coins;
+    xstars = data.xstars || xstars;
+    updateBalance();
+    showMessage(data.message);
+    tasksLoaded = false;
+    await loadTasks(true);
+  } catch (error) {
+    showMessage(error.message);
+  }
 }
 
 async function claimTask(taskId) {
