@@ -138,16 +138,47 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "rating": "🏆 Рейтинг игроков\n\nСкоро здесь появится таблица лидеров.",
     }
 
-    if query.data == "check_subscriptions":
-        missing = []
-        for sponsor in get_mandatory_sponsors():
-            if not await check_member(context, sponsor[2], query.from_user.id):
-                missing.append(sponsor)
-        if missing:
-            await show_subscription_gate(update, context, missing, edit=True)
-        else:
-            await show_start_menu(update, context, edit=True)
-        return
+if query.data == "check_subscriptions":
+    absent = []
+    sponsors = get_mandatory_sponsors()
+
+    for sponsor in sponsors:
+        if not await check_member(context, sponsor[2], query.from_user.id):
+            absent.append(sponsor)
+
+    if absent:
+        await show_subscription_gate(update, context, absent, edit=True)
+    else:
+        user_id = query.from_user.id
+
+        with psycopg.connect(DATABASE_URL) as db:
+            for sponsor in sponsors:
+                task_id = sponsor[0]
+
+                inserted = db.execute("""
+                    INSERT INTO sponsor_task_completions
+                        (user_id, task_id, reward_type, reward_amount)
+                    VALUES (%s, %s, 'NONE', 0)
+                    ON CONFLICT (user_id, task_id) DO NOTHING
+                    RETURNING task_id
+                """, (user_id, task_id)).fetchone()
+
+                if inserted:
+                    db.execute("""
+                        UPDATE sponsor_tasks
+                        SET completions_count = completions_count + 1,
+                            active = CASE
+                                WHEN completions_count + 1 >= completion_limit
+                                THEN FALSE
+                                ELSE active
+                            END
+                        WHERE id = %s
+                    """, (task_id,))
+
+        await show_start_menu(update, context, edit=True)
+
+    return
+
 
     if query.data == "home":
         await query.edit_message_text(
