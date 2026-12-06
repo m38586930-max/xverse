@@ -158,6 +158,58 @@ def init_db():
                     PRIMARY KEY (user_id, task_date, task_id))
             """)
 
+
+        # XVerse sponsor tasks and internal XStars currency (additive migration only).
+        if DATABASE_URL:
+            db.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS xstars NUMERIC(18,2) NOT NULL DEFAULT 0")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS sponsor_tasks (
+                    id BIGSERIAL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    channel_id TEXT NOT NULL,
+                    channel_url TEXT NOT NULL,
+                    reward_type TEXT NOT NULL CHECK (reward_type IN ('XCOINS','XSTARS')),
+                    reward_amount NUMERIC(18,2) NOT NULL CHECK (reward_amount > 0),
+                    completion_limit INTEGER NOT NULL CHECK (completion_limit > 0),
+                    completions_count INTEGER NOT NULL DEFAULT 0,
+                    active BOOLEAN NOT NULL DEFAULT TRUE,
+                    mandatory BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS sponsor_task_completions (
+                    user_id BIGINT NOT NULL,
+                    task_id BIGINT NOT NULL REFERENCES sponsor_tasks(id),
+                    reward_type TEXT NOT NULL,
+                    reward_amount NUMERIC(18,2) NOT NULL,
+                    completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (user_id, task_id)
+                )
+            """)
+        else:
+            db.execute("ALTER TABLE players ADD COLUMN xstars NUMERIC(18,2) NOT NULL DEFAULT 0")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS sponsor_tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                    channel_id TEXT NOT NULL, channel_url TEXT NOT NULL,
+                    reward_type TEXT NOT NULL, reward_amount NUMERIC NOT NULL,
+                    completion_limit INTEGER NOT NULL, completions_count INTEGER NOT NULL DEFAULT 0,
+                    active INTEGER NOT NULL DEFAULT 1, mandatory INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS sponsor_task_completions (
+                    user_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
+                    reward_type TEXT NOT NULL, reward_amount NUMERIC NOT NULL,
+                    completed_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, task_id)
+                )
+            """)
+
         # Миграция для уже существующей базы: добавляем отображаемое имя без потери прогресса.
         if DATABASE_URL:
             db.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT 'Игрок'")
@@ -225,7 +277,7 @@ def get_player(init_data):
         db.execute(sql(update_profile_sql),
                    (username, display_name, user_id, username, display_name))
         player = db.execute(
-            sql("""SELECT coins, taps_used, cooldown_until, last_tap, rapid_count, blocked_until
+            sql("""SELECT coins, xstars, taps_used, cooldown_until, last_tap, rapid_count, blocked_until
                FROM players WHERE user_id = ?"""),
             (user_id,),
         ).fetchone()
@@ -328,6 +380,7 @@ def get_profile(request: PlayerRequest):
     shop = get_shop_state(user_id)
     return {
         "coins": coins,
+        "xstars": float(player["xstars"] or 0),
         "taps_used": taps,
         "taps_left": max(0, MAX_TAPS - taps),
         "cooldown_seconds": max(0, int(cooldown - now)),
@@ -513,6 +566,190 @@ def claim_task(request: BuyRequest):
         db.execute(sql("UPDATE players SET coins=coins+? WHERE user_id=?"),(task["reward"],user_id))
         player=db.execute(sql("SELECT coins FROM players WHERE user_id=?"),(user_id,)).fetchone()
     return {"success":True,"message":f"Получено {task['reward']} XCoins!","coins":player["coins"]}
+
+
+
+def telegram_member_status(channel_id, user_id):
+    # The bot must be an administrator in the channel for Telegram to verify members reliably.
+    import urllib.request
+    import urllib.parse
+    payload = urllib.parse.urlencode({"chat_id": channel_id, "user_id": user_id}).encode()
+    url = f"https://api.telegram.org/bot{TOKEN}/getChatMember"
+    try:
+        req = urllib.request.Request(url, data=payload, method="POST")
+        with urllib.request.urlopen(req, timeout=12) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        if not result.get("ok"):
+            raise HTTPException(502, "Telegram не смог проверить подписку. Проверь права бота в канале.")
+        member = result["result"]
+        return member["status"] in ("creator", "administrator", "member") or (
+            member["status"] == "restricted" and member.get("is_member", False)
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(502, "Не удалось связаться с Telegram для проверки подписки")
+
+
+@app.post("/api/sponsor-tasks")
+def get_sponsor_tasks(request: PlayerRequest):
+    user_id, _ = get_player(request.init_data)
+    with connect_db() as db:
+        rows = db.execute(sql("""
+            SELECT t.id,t.title,t.description,t.channel_url,t.reward_type,t.reward_amount,
+                   t.completion_limit,t.completions_count,
+                   CASE WHEN c.user_id IS NULL THEN FALSE ELSE TRUE END AS claimed
+            FROM sponsor_tasks t
+            LEFT JOIN sponsor_task_completions c ON c.task_id=t.id AND c.user_id=?
+            WHERE t.active=TRUE AND t.mandatory=FALSE
+            ORDER BY t.id DESC
+        """), (user_id,)).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["reward_amount"] = float(item["reward_amount"])
+        item["completed_count"] = int(item.pop("completions_count"))
+        item["limit_reached"] = item["completed_count"] >= int(item["completion_limit"])
+        result.append(item)
+    return {"tasks": result}
+
+
+@app.post("/api/sponsor-tasks/claim")
+def claim_sponsor_task(request: BuyRequest):
+    user_id, _ = get_player(request.init_data)
+    try:
+        task_id = int(request.item_id)
+    except Exception:
+        raise HTTPException(400, "Некорректное задание")
+
+    with connect_db() as db:
+        lock = " FOR UPDATE" if DATABASE_URL else ""
+        task = db.execute(sql(
+            "SELECT * FROM sponsor_tasks WHERE id=? AND active=TRUE AND mandatory=FALSE" + lock
+        ), (task_id,)).fetchone()
+        if not task:
+            raise HTTPException(404, "Задание недоступно")
+        if int(task["completions_count"]) >= int(task["completion_limit"]):
+            raise HTTPException(409, "Лимит выполнений этого задания уже достигнут")
+        exists = db.execute(sql(
+            "SELECT 1 FROM sponsor_task_completions WHERE user_id=? AND task_id=?"
+        ), (user_id, task_id)).fetchone()
+        if exists:
+            raise HTTPException(409, "Ты уже получил награду за это задание")
+        if not telegram_member_status(task["channel_id"], user_id):
+            raise HTTPException(403, "Подписка не найдена. Подпишись на канал и нажми проверку ещё раз.")
+
+        db.execute(sql("""
+            INSERT INTO sponsor_task_completions(user_id,task_id,reward_type,reward_amount)
+            VALUES(?,?,?,?)
+        """), (user_id, task_id, task["reward_type"], task["reward_amount"]))
+        db.execute(sql("""
+            UPDATE sponsor_tasks SET completions_count=completions_count+1,
+            active=CASE WHEN completions_count+1>=completion_limit THEN FALSE ELSE active END
+            WHERE id=?
+        """), (task_id,))
+        if task["reward_type"] == "XCOINS":
+            db.execute(sql("UPDATE players SET coins=coins+? WHERE user_id=?"),
+                       (int(task["reward_amount"]), user_id))
+        else:
+            db.execute(sql("UPDATE players SET xstars=xstars+? WHERE user_id=?"),
+                       (task["reward_amount"], user_id))
+        player = db.execute(sql("SELECT coins,xstars FROM players WHERE user_id=?"),
+                             (user_id,)).fetchone()
+
+    return {
+        "success": True,
+        "message": f"Награда {task['reward_amount']} {task['reward_type']} получена!",
+        "coins": player["coins"],
+        "xstars": float(player["xstars"] or 0)
+    }
+
+
+
+from fastapi import Header
+from fastapi.responses import HTMLResponse
+from pathlib import Path
+
+ADMIN_PASSWORD = os.getenv("XVERSE_ADMIN_PASSWORD", "")
+
+def require_admin(password):
+    if not ADMIN_PASSWORD or not hmac.compare_digest(str(password or ""), ADMIN_PASSWORD):
+        raise HTTPException(401, "Неверный пароль администратора или не задан XVERSE_ADMIN_PASSWORD")
+
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page():
+    page = Path(__file__).with_name("admin.html")
+    if not page.exists():
+        raise HTTPException(404, "Файл admin.html не найден рядом с server.py")
+    return page.read_text(encoding="utf-8")
+
+
+@app.post("/admin/api/tasks/list")
+def admin_list_tasks(x_admin_password: str = Header(default="", alias="X-Admin-Password")):
+    require_admin(x_admin_password)
+    with connect_db() as db:
+        rows = db.execute("SELECT * FROM sponsor_tasks ORDER BY id DESC").fetchall()
+    tasks = []
+    for row in rows:
+        item = dict(row)
+        item["reward_amount"] = float(item["reward_amount"])
+        tasks.append(item)
+    return {"tasks": tasks}
+
+
+@app.post("/admin/api/tasks/create")
+def admin_create_task(payload: dict, x_admin_password: str = Header(default="", alias="X-Admin-Password")):
+    require_admin(x_admin_password)
+    title = str(payload.get("title", "")).strip()
+    channel_id = str(payload.get("channel_id", "")).strip()
+    channel_url = str(payload.get("channel_url", "")).strip()
+    reward_type = str(payload.get("reward_type", "")).upper()
+    try:
+        reward_amount = float(payload.get("reward_amount", 0))
+        limit = int(payload.get("completion_limit", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Проверь размер награды и лимит")
+    if not title or not channel_id or not channel_url.startswith("https://t.me/"):
+        raise HTTPException(400, "Укажи название, ID канала и ссылку https://t.me/...")
+    if reward_type not in ("XCOINS", "XSTARS") or reward_amount <= 0 or limit < 1:
+        raise HTTPException(400, "Проверь валюту, награду и лимит")
+    mandatory = bool(payload.get("mandatory", False))
+    with connect_db() as db:
+        if DATABASE_URL:
+            row = db.execute("""
+                INSERT INTO sponsor_tasks(title,description,channel_id,channel_url,reward_type,reward_amount,completion_limit,mandatory)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+            """, (title, str(payload.get("description", "")), channel_id, channel_url,
+                  reward_type, reward_amount, limit, mandatory)).fetchone()
+            new_id = row["id"]
+        else:
+            cur = db.execute("""
+                INSERT INTO sponsor_tasks(title,description,channel_id,channel_url,reward_type,reward_amount,completion_limit,mandatory)
+                VALUES(?,?,?,?,?,?,?,?)
+            """, (title, str(payload.get("description", "")), channel_id, channel_url,
+                  reward_type, reward_amount, limit, int(mandatory)))
+            new_id = cur.lastrowid
+    return {"id": new_id}
+
+
+@app.post("/admin/api/tasks/toggle")
+def admin_toggle_task(payload: dict, x_admin_password: str = Header(default="", alias="X-Admin-Password")):
+    require_admin(x_admin_password)
+    with connect_db() as db:
+        db.execute(sql("UPDATE sponsor_tasks SET active=? WHERE id=?"),
+                   (bool(payload.get("active")), int(payload.get("id", 0))))
+    return {"success": True}
+
+
+@app.post("/admin/api/tasks/delete")
+def admin_delete_task(payload: dict, x_admin_password: str = Header(default="", alias="X-Admin-Password")):
+    require_admin(x_admin_password)
+    # Soft-delete: hide task but keep completion history and player balances.
+    with connect_db() as db:
+        db.execute(sql("UPDATE sponsor_tasks SET active=FALSE WHERE id=?"),
+                   (int(payload.get("id", 0)),))
+    return {"success": True}
 
 
 @app.post("/api/tap")
