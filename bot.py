@@ -97,18 +97,36 @@ async def show_start_menu(update, context, edit=False):
         await update.effective_message.reply_text(text, reply_markup=main_menu())
 
 
+
 async def show_subscription_gate(update, context, missing, edit=False):
     keyboard = [
         [InlineKeyboardButton(f"Подписаться: {row[1]}", url=row[3])]
         for row in missing
     ]
-    keyboard.append([InlineKeyboardButton("✅ Проверить подписку", callback_data="check_subscriptions")])
+    keyboard.append([
+        InlineKeyboardButton(
+            "✅ Проверить подписку",
+            callback_data="check_subscriptions"
+        )
+    ])
+
     text = "🔒 Для входа в XVerse подпишись на обязательные каналы, затем нажми «Проверить подписку»."
     markup = InlineKeyboardMarkup(keyboard)
-    if edit and update.callback_query:
-        await update.callback_query.edit_message_text(text, reply_markup=markup)
-    else:
-        await update.effective_message.reply_text(text, reply_markup=markup)
+
+    try:
+        if edit and update.callback_query:
+            await update.callback_query.edit_message_text(
+                text,
+                reply_markup=markup
+            )
+        else:
+            await update.effective_message.reply_text(
+                text,
+                reply_markup=markup
+            )
+    except Exception as error:
+        if "Message is not modified" not in str(error):
+            raise
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
