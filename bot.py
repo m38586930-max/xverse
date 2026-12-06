@@ -19,7 +19,7 @@ from telegram.ext import (
 
 load_dotenv()
 
-TOKEN = os.getenv("BOT_TOKEN")
+TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
 WEBAPP_URL = os.getenv("WEBAPP_URL")
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -62,6 +62,7 @@ def main_menu():
 
 def get_mandatory_sponsors():
     if not DATABASE_URL:
+        logging.error("DATABASE_URL is not set; mandatory sponsor tasks cannot be loaded")
         return []
     with psycopg.connect(DATABASE_URL) as db:
         return db.execute("""
@@ -70,6 +71,41 @@ def get_mandatory_sponsors():
             WHERE mandatory=TRUE AND active=TRUE
             ORDER BY id
         """).fetchall()
+
+
+def record_mandatory_completions(user_id, sponsors):
+    """Record verified mandatory subscriptions without paying a reward.
+
+    The unique key (user_id, task_id) prevents duplicate counting when a player
+    presses the check button more than once or starts the bot again.
+    """
+    if not sponsors:
+        return
+    if not DATABASE_URL:
+        logging.error("DATABASE_URL is not set; mandatory completions cannot be recorded")
+        return
+
+    with psycopg.connect(DATABASE_URL) as db:
+        for sponsor in sponsors:
+            task_id = sponsor[0]
+            inserted = db.execute("""
+                INSERT INTO sponsor_task_completions
+                    (user_id, task_id, reward_type, reward_amount)
+                VALUES (%s, %s, 'NONE', 0)
+                ON CONFLICT (user_id, task_id) DO NOTHING
+                RETURNING task_id
+            """, (user_id, task_id)).fetchone()
+
+            if inserted:
+                db.execute("""
+                    UPDATE sponsor_tasks
+                    SET completions_count = completions_count + 1,
+                        active = CASE
+                            WHEN completions_count + 1 >= completion_limit THEN FALSE
+                            ELSE active
+                        END
+                    WHERE id = %s
+                """, (task_id,))
 
 
 async def check_member(context, channel_id, user_id):
@@ -97,44 +133,34 @@ async def show_start_menu(update, context, edit=False):
         await update.effective_message.reply_text(text, reply_markup=main_menu())
 
 
-
 async def show_subscription_gate(update, context, missing, edit=False):
     keyboard = [
         [InlineKeyboardButton(f"Подписаться: {row[1]}", url=row[3])]
         for row in missing
     ]
-    keyboard.append([
-        InlineKeyboardButton(
-            "✅ Проверить подписку",
-            callback_data="check_subscriptions"
-        )
-    ])
-
+    keyboard.append([InlineKeyboardButton("✅ Проверить подписку", callback_data="check_subscriptions")])
     text = "🔒 Для входа в XVerse подпишись на обязательные каналы, затем нажми «Проверить подписку»."
     markup = InlineKeyboardMarkup(keyboard)
-
-    try:
-        if edit and update.callback_query:
-            await update.callback_query.edit_message_text(
-                text,
-                reply_markup=markup
-            )
-        else:
-            await update.effective_message.reply_text(
-                text,
-                reply_markup=markup
-            )
-    except Exception as error:
-        if "Message is not modified" not in str(error):
-            raise
+    if edit and update.callback_query:
+        await update.callback_query.edit_message_text(text, reply_markup=markup)
+    else:
+        await update.effective_message.reply_text(text, reply_markup=markup)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    sponsors = get_mandatory_sponsors()
     missing = []
-    for sponsor in get_mandatory_sponsors():
-        if not await check_member(context, sponsor[2], user.id):
+    completed = []
+    for sponsor in sponsors:
+        if await check_member(context, sponsor[2], user.id):
+            completed.append(sponsor)
+        else:
             missing.append(sponsor)
+
+    # Count only confirmed subscriptions. Mandatory tasks pay no XCoins/XStars.
+    record_mandatory_completions(user.id, completed)
+
     if missing:
         await show_subscription_gate(update, context, missing)
         return
@@ -156,47 +182,24 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "rating": "🏆 Рейтинг игроков\n\nСкоро здесь появится таблица лидеров.",
     }
 
-if query.data == "check_subscriptions":
-    absent = []
-    sponsors = get_mandatory_sponsors()
+    if query.data == "check_subscriptions":
+        sponsors = get_mandatory_sponsors()
+        missing = []
+        completed = []
+        for sponsor in sponsors:
+            if await check_member(context, sponsor[2], query.from_user.id):
+                completed.append(sponsor)
+            else:
+                missing.append(sponsor)
 
-    for sponsor in sponsors:
-        if not await check_member(context, sponsor[2], query.from_user.id):
-            absent.append(sponsor)
+        # Insert once per player/task; this updates the admin completion counter.
+        record_mandatory_completions(query.from_user.id, completed)
 
-    if absent:
-        await show_subscription_gate(update, context, absent, edit=True)
-    else:
-        user_id = query.from_user.id
-
-        with psycopg.connect(DATABASE_URL) as db:
-            for sponsor in sponsors:
-                task_id = sponsor[0]
-
-                inserted = db.execute("""
-                    INSERT INTO sponsor_task_completions
-                        (user_id, task_id, reward_type, reward_amount)
-                    VALUES (%s, %s, 'NONE', 0)
-                    ON CONFLICT (user_id, task_id) DO NOTHING
-                    RETURNING task_id
-                """, (user_id, task_id)).fetchone()
-
-                if inserted:
-                    db.execute("""
-                        UPDATE sponsor_tasks
-                        SET completions_count = completions_count + 1,
-                            active = CASE
-                                WHEN completions_count + 1 >= completion_limit
-                                THEN FALSE
-                                ELSE active
-                            END
-                        WHERE id = %s
-                    """, (task_id,))
-
-        await show_start_menu(update, context, edit=True)
-
-    return
-
+        if missing:
+            await show_subscription_gate(update, context, missing, edit=True)
+        else:
+            await show_start_menu(update, context, edit=True)
+        return
 
     if query.data == "home":
         await query.edit_message_text(
@@ -217,7 +220,7 @@ if query.data == "check_subscriptions":
 
 def main():
     if not TOKEN:
-        raise RuntimeError("Не найден BOT_TOKEN. Проверь файл .env")
+        raise RuntimeError("Не найден BOT_TOKEN или TELEGRAM_BOT_TOKEN. Проверь переменные окружения.")
 
     app = Application.builder().token(TOKEN).build()
 
