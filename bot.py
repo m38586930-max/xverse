@@ -1,6 +1,7 @@
 
 import os
 import logging
+import psycopg
 
 from dotenv import load_dotenv
 from telegram import (
@@ -20,6 +21,7 @@ load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
 WEBAPP_URL = os.getenv("WEBAPP_URL")
+DATABASE_URL = os.getenv("DATABASE_URL")
 
 logging.basicConfig(level=logging.INFO)
 
@@ -58,20 +60,67 @@ def main_menu():
     return InlineKeyboardMarkup(keyboard)
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
+def get_mandatory_sponsors():
+    if not DATABASE_URL:
+        return []
+    with psycopg.connect(DATABASE_URL) as db:
+        return db.execute("""
+            SELECT id,title,channel_id,channel_url
+            FROM sponsor_tasks
+            WHERE mandatory=TRUE AND active=TRUE
+            ORDER BY id
+        """).fetchall()
 
+
+async def check_member(context, channel_id, user_id):
+    try:
+        member = await context.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
+        return member.status in ("creator", "administrator", "member") or (
+            member.status == "restricted" and member.is_member
+        )
+    except Exception:
+        logging.exception("Could not verify Telegram channel membership")
+        return False
+
+
+async def show_start_menu(update, context, edit=False):
+    user = update.effective_user
     text = (
         f"💙 Добро пожаловать в XVerse, {user.first_name}!\n\n"
         "Твоя игровая вселенная начинается здесь!\n\n"
         "🎮 Играй, приглашай друзей и открывай новых персонажей!\n\n"
         "Выбери нужный раздел:"
     )
+    if edit and update.callback_query:
+        await update.callback_query.edit_message_text(text, reply_markup=main_menu())
+    else:
+        await update.effective_message.reply_text(text, reply_markup=main_menu())
 
-    await update.message.reply_text(
-        text,
-        reply_markup=main_menu()
-    )
+
+async def show_subscription_gate(update, context, missing, edit=False):
+    keyboard = [
+        [InlineKeyboardButton(f"Подписаться: {row[1]}", url=row[3])]
+        for row in missing
+    ]
+    keyboard.append([InlineKeyboardButton("✅ Проверить подписку", callback_data="check_subscriptions")])
+    text = "🔒 Для входа в XVerse подпишись на обязательные каналы, затем нажми «Проверить подписку»."
+    markup = InlineKeyboardMarkup(keyboard)
+    if edit and update.callback_query:
+        await update.callback_query.edit_message_text(text, reply_markup=markup)
+    else:
+        await update.effective_message.reply_text(text, reply_markup=markup)
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    missing = []
+    for sponsor in get_mandatory_sponsors():
+        if not await check_member(context, sponsor[2], user.id):
+            missing.append(sponsor)
+    if missing:
+        await show_subscription_gate(update, context, missing)
+        return
+    await show_start_menu(update, context)
 
 
 async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -88,6 +137,17 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "referrals": "👥 Реферальная система\n\nПриглашай друзей и открывай новых персонажей!",
         "rating": "🏆 Рейтинг игроков\n\nСкоро здесь появится таблица лидеров.",
     }
+
+    if query.data == "check_subscriptions":
+        missing = []
+        for sponsor in get_mandatory_sponsors():
+            if not await check_member(context, sponsor[2], query.from_user.id):
+                missing.append(sponsor)
+        if missing:
+            await show_subscription_gate(update, context, missing, edit=True)
+        else:
+            await show_start_menu(update, context, edit=True)
+        return
 
     if query.data == "home":
         await query.edit_message_text(
