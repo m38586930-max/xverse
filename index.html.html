@@ -745,7 +745,9 @@ function renderShop() {
 
     const card = document.createElement('div');
     card.className = 'shop-card' + (item.locked ? ' is-locked' : '') + (item.maxed ? ' is-maxed' : '');
-    const currentCoins = Number(shopState.coins ?? coins) || 0;
+    const currentCoins = Number(coins) || 0;
+    // Баланс на экране берём из единого актуального состояния игрока.
+    shopState.coins = currentCoins;
     const itemPrice = Number(item.price) || 0;
     const progress = Math.min(100, (Number(item.level) / Number(item.max_level)) * 100);
     const status = item.locked
