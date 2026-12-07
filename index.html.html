@@ -642,8 +642,8 @@ async function loadProfile(force = false) {
   try {
     const data = await apiRequest("/api/me");
     profileLoaded = true;
-    coins = data.coins;
-    xstars = data.xstars || 0;
+    coins = Number(data.coins) || 0;
+    xstars = Number(data.xstars) || 0;
     tapsLeft = data.taps_left;
     cooldownSeconds = data.cooldown_seconds;
     blockedSeconds = data.blocked_seconds;
@@ -745,8 +745,8 @@ function renderShop() {
 
     const card = document.createElement('div');
     card.className = 'shop-card' + (item.locked ? ' is-locked' : '') + (item.maxed ? ' is-maxed' : '');
+    const currentCoins = Number(shopState.coins ?? coins) || 0;
     const itemPrice = Number(item.price) || 0;
-    const currentCoins = Number(coins) || 0;
     const progress = Math.min(100, (Number(item.level) / Number(item.max_level)) * 100);
     const status = item.locked
       ? '🔒 Откроется после полной прокачки предыдущего уровня'
@@ -786,7 +786,7 @@ async function buyItem(itemId) {
   renderShop();
   try {
     const data = await apiRequest('/api/buy', { item_id: itemId });
-    coins = data.coins;
+    coins = Number(data.coins) || 0;
     shopLoaded = true;
     tasksLoaded = false;
     leaderboardLoaded = false;
@@ -915,8 +915,8 @@ async function loadTasks(force = false) {
 async function claimSponsorTask(taskId) {
   try {
     const data = await apiRequest('/api/sponsor-tasks/claim', { item_id: String(taskId) });
-    coins = data.coins;
-    xstars = data.xstars || xstars;
+    coins = Number(data.coins) || 0;
+    xstars = Number(data.xstars ?? xstars) || 0;
     updateBalance();
     showMessage(data.message);
     tasksLoaded = false;
@@ -929,7 +929,7 @@ async function claimSponsorTask(taskId) {
 async function claimTask(taskId) {
   try {
     const data=await apiRequest('/api/tasks/claim',{item_id:taskId});
-    coins=data.coins; updateBalance(); showMessage(data.message); tasksLoaded = false; await loadTasks(true);
+    coins=Number(data.coins) || 0; updateBalance(); showMessage(data.message); tasksLoaded = false; await loadTasks(true);
   } catch(error) { showMessage(error.message); }
 }
 
