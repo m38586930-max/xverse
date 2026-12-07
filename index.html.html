@@ -714,7 +714,8 @@ async function loadShop(force = false) {
   try {
     shopState = await apiRequest('/api/shop');
     shopLoaded = true;
-    coins = shopState.coins;
+    coins = Number(shopState.coins) || 0;
+    shopState.coins = coins;
     updateBalance();
     updateLevel(shopState.level, shopState.level_name, shopState.bonus_percent, shopState.reward_per_tap);
     renderShop();
@@ -744,7 +745,9 @@ function renderShop() {
 
     const card = document.createElement('div');
     card.className = 'shop-card' + (item.locked ? ' is-locked' : '') + (item.maxed ? ' is-maxed' : '');
-    const progress = Math.min(100, (item.level / item.max_level) * 100);
+    const itemPrice = Number(item.price) || 0;
+    const currentCoins = Number(coins) || 0;
+    const progress = Math.min(100, (Number(item.level) / Number(item.max_level)) * 100);
     const status = item.locked
       ? '🔒 Откроется после полной прокачки предыдущего уровня'
       : item.maxed
@@ -752,10 +755,10 @@ function renderShop() {
         : `Прокачка: ${item.level} / ${item.max_level}`;
 
     let buttonText = item.locked ? 'УРОВЕНЬ ЗАКРЫТ' : item.maxed ? 'МАКСИМУМ ДОСТИГНУТ' : 'УЛУЧШИТЬ';
-    if (!item.locked && !item.maxed && coins < item.price) buttonText = 'НЕДОСТАТОЧНО XCOINS';
+    if (!item.locked && !item.maxed && currentCoins < itemPrice) buttonText = 'НЕДОСТАТОЧНО XCOINS';
 
-    const buttonDisabled = item.locked || item.maxed || coins < item.price || buyingItem;
-    const priceText = item.maxed ? 'Все улучшения куплены' : item.locked ? 'Цена будет доступна после открытия' : `${Number(item.price).toLocaleString('ru-RU')} XCoins`;
+    const buttonDisabled = item.locked || item.maxed || currentCoins < itemPrice || buyingItem;
+    const priceText = item.maxed ? 'Все улучшения куплены' : item.locked ? 'Цена будет доступна после открытия' : `${itemPrice.toLocaleString('ru-RU')} XCoins`;
 
     card.innerHTML = `
       <div class="shop-top">
@@ -947,9 +950,12 @@ async function earnCoins() {
       return;
     }
 
-    coins = data.coins;
-    // Поддерживаем локальный баланс магазина в актуальном состоянии после каждого тапа.
-    if (shopState) shopState.coins = coins;
+    coins = Number(data.coins) || 0;
+    // Синхронизируем баланс магазина с подтверждённым сервером результатом тапа.
+    if (shopState) {
+      shopState.coins = coins;
+      if (!document.getElementById('shop').classList.contains('hidden')) renderShop();
+    }
     tapsLeft = data.taps_left;
     cooldownSeconds = data.cooldown_seconds || 0;
     updateBalance();
