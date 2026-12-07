@@ -1,6 +1,10 @@
 
 import os
 import logging
+import asyncio
+import json
+import urllib.request
+import urllib.error
 import psycopg
 
 from dotenv import load_dotenv
@@ -22,6 +26,8 @@ load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
 WEBAPP_URL = os.getenv("WEBAPP_URL")
 DATABASE_URL = os.getenv("DATABASE_URL")
+TGRASS_API_KEY = os.getenv("TGRASS_API_KEY")
+TGRASS_OFFERS_URL = "https://tgrass.space/offers"
 
 logging.basicConfig(level=logging.INFO)
 
@@ -133,37 +139,126 @@ async def show_start_menu(update, context, edit=False):
         await update.effective_message.reply_text(text, reply_markup=main_menu())
 
 
-async def show_subscription_gate(update, context, missing, edit=False):
-    keyboard = [
-        [InlineKeyboardButton(f"Подписаться: {row[1]}", url=row[3])]
-        for row in missing
-    ]
-    keyboard.append([InlineKeyboardButton("✅ Проверить подписку", callback_data="check_subscriptions")])
-    text = "🔒 Для входа в XVerse подпишись на обязательные каналы, затем нажми «Проверить подписку»."
-    markup = InlineKeyboardMarkup(keyboard)
+
+def _tgrass_request(user):
+    """Synchronous HTTP call; executed in a worker thread."""
+    if not TGRASS_API_KEY:
+        raise RuntimeError("Не задан TGRASS_API_KEY в переменных окружения.")
+    payload = {
+        "tg_user_id": int(user.id),
+        "tg_login": user.username,
+        "lang": user.language_code or "ru",
+        "is_premium": bool(getattr(user, "is_premium", False)),
+    }
+    request = urllib.request.Request(
+        TGRASS_OFFERS_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Auth": TGRASS_API_KEY,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"Tgrass вернул HTTP {exc.code}: {detail}") from exc
+    except Exception as exc:
+        raise RuntimeError(f"Не удалось связаться с Tgrass: {exc}") from exc
+
+
+async def get_tgrass_offers(user):
+    return await asyncio.to_thread(_tgrass_request, user)
+
+
+def build_gate_keyboard(local_missing, tgrass_offers):
+    keyboard = []
+    for row in local_missing:
+        keyboard.append([
+            InlineKeyboardButton(f"Подписаться: {row[1]}", url=row[3])
+        ])
+    for offer in tgrass_offers:
+        link = offer.get("link")
+        if not link:
+            continue
+        name = (offer.get("name") or "Спонсор")[:45]
+        label = "Подписаться" if offer.get("type") == "channel" else "Перейти"
+        keyboard.append([
+            InlineKeyboardButton(f"{label}: {name}", url=link)
+        ])
+    keyboard.append([
+        InlineKeyboardButton("✅ Проверить подписку", callback_data="check_subscriptions")
+    ])
+    return InlineKeyboardMarkup(keyboard)
+
+
+async def show_subscription_gate(
+    update, context, local_missing, tgrass_offers, edit=False, extra_text=None
+):
+    text = (
+        "🔒 Для входа в XVerse выполни все обязательные спонсорские условия.\n\n"
+        "Подпишись на все указанные каналы или перейди по ссылкам, "
+        "затем нажми «Проверить подписку»."
+    )
+    if extra_text:
+        text += "\n\n" + extra_text
+    markup = build_gate_keyboard(local_missing, tgrass_offers)
     if edit and update.callback_query:
         await update.callback_query.edit_message_text(text, reply_markup=markup)
     else:
         await update.effective_message.reply_text(text, reply_markup=markup)
 
 
+async def evaluate_entry(user):
+    """Returns local missing sponsors, Tgrass response, and confirmed local sponsors."""
+    local_sponsors = get_mandatory_sponsors()
+    local_missing = []
+    local_completed = []
+    # Membership checks are performed in start/buttons where bot context is available.
+    return local_sponsors, local_missing, local_completed
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    sponsors = get_mandatory_sponsors()
-    missing = []
-    completed = []
-    for sponsor in sponsors:
+    local_missing = []
+    local_completed = []
+    for sponsor in get_mandatory_sponsors():
         if await check_member(context, sponsor[2], user.id):
-            completed.append(sponsor)
+            local_completed.append(sponsor)
         else:
-            missing.append(sponsor)
+            local_missing.append(sponsor)
 
-    # Count only confirmed subscriptions. Mandatory tasks pay no XCoins/XStars.
-    record_mandatory_completions(user.id, completed)
+    record_mandatory_completions(user.id, local_completed)
 
-    if missing:
-        await show_subscription_gate(update, context, missing)
+    try:
+        tgrass_data = await get_tgrass_offers(user)
+    except Exception:
+        logging.exception("Tgrass offers request failed")
+        await show_subscription_gate(
+            update, context, local_missing, [],
+            extra_text="⚠️ Не удалось загрузить спонсоров. Нажми «Проверить подписку» ещё раз."
+        )
         return
+
+    status = tgrass_data.get("status")
+    offers = tgrass_data.get("offers") or []
+    if status == "not_ok":
+        await show_subscription_gate(update, context, local_missing, offers)
+        return
+    if status not in ("ok", "no_offers"):
+        await show_subscription_gate(
+            update, context, local_missing, offers,
+            extra_text="⚠️ Tgrass вернул неизвестный ответ. Попробуй проверить ещё раз."
+        )
+        return
+
+    if local_missing:
+        await show_subscription_gate(update, context, local_missing, [])
+        return
+
     await show_start_menu(update, context)
 
 
@@ -183,22 +278,44 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
 
     if query.data == "check_subscriptions":
-        sponsors = get_mandatory_sponsors()
-        missing = []
-        completed = []
-        for sponsor in sponsors:
+        local_missing = []
+        local_completed = []
+        for sponsor in get_mandatory_sponsors():
             if await check_member(context, sponsor[2], query.from_user.id):
-                completed.append(sponsor)
+                local_completed.append(sponsor)
             else:
-                missing.append(sponsor)
+                local_missing.append(sponsor)
 
-        # Insert once per player/task; this updates the admin completion counter.
-        record_mandatory_completions(query.from_user.id, completed)
+        record_mandatory_completions(query.from_user.id, local_completed)
 
-        if missing:
-            await show_subscription_gate(update, context, missing, edit=True)
-        else:
-            await show_start_menu(update, context, edit=True)
+        try:
+            tgrass_data = await get_tgrass_offers(query.from_user)
+        except Exception:
+            logging.exception("Tgrass subscription check failed")
+            await show_subscription_gate(
+                update, context, local_missing, [],
+                edit=True,
+                extra_text="⚠️ Не удалось проверить Tgrass. Попробуй ещё раз через несколько секунд."
+            )
+            return
+
+        status = tgrass_data.get("status")
+        offers = tgrass_data.get("offers") or []
+        if status == "not_ok":
+            await show_subscription_gate(update, context, local_missing, offers, edit=True)
+            return
+        if status not in ("ok", "no_offers"):
+            await show_subscription_gate(
+                update, context, local_missing, offers,
+                edit=True,
+                extra_text="⚠️ Не удалось подтвердить подписки. Попробуй ещё раз."
+            )
+            return
+        if local_missing:
+            await show_subscription_gate(update, context, local_missing, [], edit=True)
+            return
+
+        await show_start_menu(update, context, edit=True)
         return
 
     if query.data == "home":
